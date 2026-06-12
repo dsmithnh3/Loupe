@@ -54,7 +54,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showLoupe() {
         coordinator.floatingToolbar.show()
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -79,11 +79,12 @@ extension NSImage {
     /// Returns a desaturated copy using Core Image's CIColorMonochrome filter
     func grayscale() -> NSImage? {
         guard let tiffData = tiffRepresentation,
-              let ciImage = CIImage(data: tiffData) else { return nil }
+              let ciImage = CIImage(data: tiffData),
+              let filter = CIFilter(name: "CIColorMonochrome"),
+              let grayColor = CIColor(color: .gray) else { return nil }
 
-        let filter = CIFilter(name: "CIColorMonochrome")!
         filter.setValue(ciImage, forKey: kCIInputImageKey)
-        filter.setValue(CIColor(color: .gray)!, forKey: "inputColor")
+        filter.setValue(grayColor, forKey: "inputColor")
         filter.setValue(1.0, forKey: "inputIntensity")
 
         guard let output = filter.outputImage else { return nil }

@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- App Sandbox is intentionally DISABLED. Loupe is a global accessibility
+	     inspector: the AX client APIs (AXUIElementCopyElementAtPosition against
+	     arbitrary target apps) and CGWindowListCopyWindowInfo do not function
+	     inside the sandbox. Consequence: Loupe cannot ship on the Mac App Store
+	     and must be distributed via Developer ID + notarization (Hardened
+	     Runtime is enabled in Config/Shared.xcconfig, as notarization requires). -->
 	<key>com.apple.security.app-sandbox</key>
 	<false/>
 </dict>

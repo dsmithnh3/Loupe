@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Observation
 
 /// Represents an annotation attached to an accessibility element
 public struct Annotation: Identifiable, Equatable {
@@ -122,8 +123,9 @@ public struct Annotation: Identifiable, Equatable {
 
 /// Manages a collection of annotations for an inspection session
 @MainActor
-public final class AnnotationStore: ObservableObject {
-    @Published public private(set) var annotations: [Annotation] = []
+@Observable
+public final class AnnotationStore {
+    public private(set) var annotations: [Annotation] = []
 
     private var nextBadgeNumber = 1
 

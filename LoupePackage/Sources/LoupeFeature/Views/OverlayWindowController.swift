@@ -1,7 +1,10 @@
 import AppKit
 import SwiftUI
-import CoreVideo
+import QuartzCore
 import CoreGraphics
+import os
+
+private let log = Logger(subsystem: "com.smughead.Loupe", category: "Overlay")
 
 // MARK: - Custom Window for Click Support
 
@@ -26,6 +29,11 @@ class OverlayState {
 
     // MARK: - Region Selection State
 
+    // TODO: [Region selection — unfinished feature] These fields back a planned
+    // Shift+Drag marquee multi-select (see SelectionRegion). They are currently
+    // never read or written — no gesture handler or marquee rendering exists.
+    // Either finish the feature or remove this scaffold before shipping.
+
     /// Whether the user is currently drawing a selection region (Shift+Drag)
     var isDrawingRegion: Bool = false
     /// The starting point of the region selection (in local coordinates)
@@ -43,8 +51,12 @@ public final class OverlayWindowController: NSWindowController {
     private let inspector: AccessibilityInspector
     private let targetApp: TargetApp
     private let settings: LoupeSettings
-    private var displayLink: CVDisplayLink?
+    private var displayLink: CADisplayLink?
     private let overlayState = OverlayState()
+
+    /// Tracks whether the target window frame was resolvable on the last tick,
+    /// so we only log availability transitions instead of spamming every frame.
+    private var lastWindowFrameAvailable: Bool?
 
     /// Local event monitor for capturing mouse clicks at the application level
     private var clickMonitor: Any?
@@ -65,9 +77,6 @@ public final class OverlayWindowController: NSWindowController {
             }
         }
     }
-
-    /// Reference to self for CVDisplayLink callback (must be unowned to avoid retain cycle)
-    private var displayLinkContext: DisplayLinkContext?
 
     /// Store for annotations on inspected elements (injected from coordinator)
     public let annotationStore: AnnotationStore
@@ -198,24 +207,23 @@ public final class OverlayWindowController: NSWindowController {
 
         // Find the first (topmost) window that contains the cursor position
         for windowInfo in windowInfoList {
-            guard let ownerPid = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
-                  let boundsDict = windowInfo[kCGWindowBounds as String] as? [String: CGFloat],
-                  let x = boundsDict["X"],
-                  let y = boundsDict["Y"],
-                  let width = boundsDict["Width"],
-                  let height = boundsDict["Height"] else {
+            // NOTE: CGWindowList numeric values are CFNumbers — extract them via
+            // NSNumber, not `as? pid_t` / `as? [String: CGFloat]`, which fail to
+            // bridge and previously made this gate reject every window.
+            guard let ownerPid = (windowInfo[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let boundsDict = windowInfo[kCGWindowBounds as String] as? NSDictionary,
+                  let windowFrame = CGRect(dictionaryRepresentation: boundsDict) else {
                 continue
             }
 
             // For Loupe's own windows: skip transparent ones (overlay, element labels),
             // but block if an interactive Loupe window (toolbar, popover) is at this position
             if ownerPid == loupePid {
-                let windowNumber = windowInfo[kCGWindowNumber as String] as? Int ?? -1
+                let windowNumber = (windowInfo[kCGWindowNumber as String] as? NSNumber)?.intValue ?? -1
                 if transparentWindowNumbers.contains(windowNumber) {
                     continue  // Transparent to hit testing — skip
                 }
                 // Check if this Loupe window actually contains the cursor
-                let windowFrame = CGRect(x: x, y: y, width: width, height: height)
                 if windowFrame.contains(cgPoint) {
                     return false
                 }
@@ -223,15 +231,17 @@ public final class OverlayWindowController: NSWindowController {
                 continue
             }
 
-            // Skip system utility windows that create transparent overlays
-            // (Screenshot app creates full-screen invisible windows for screen recording)
-            let ownerName = windowInfo[kCGWindowOwnerName as String] as? String ?? ""
-            if ownerName == "Screenshot" || ownerName == "screencaptureui" {
+            // Skip windows that are effectively invisible (alpha ≈ 0). These are
+            // system-wide capture/recording overlays — screen recorders, the
+            // screenshot UI, dictation tools like MacWhisper — that float on top
+            // of everything but don't visually occlude the target app. Without
+            // this, any such running app blocks all inspection.
+            let alpha = (windowInfo[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            if alpha < 0.01 {
                 continue
             }
 
             // Check if this window contains the cursor position
-            let windowFrame = CGRect(x: x, y: y, width: width, height: height)
             if windowFrame.contains(cgPoint) {
                 // Found the topmost window at this position
                 // Return true only if it belongs to the target app
@@ -278,44 +288,20 @@ public final class OverlayWindowController: NSWindowController {
     }
 
     private func startTracking() {
-        // Use CVDisplayLink for frame-perfect synchronization with display refresh
-        var link: CVDisplayLink?
-        CVDisplayLinkCreateWithActiveCGDisplays(&link)
+        // CADisplayLink (macOS 14+) fires on the main run loop in sync with the
+        // display's refresh, and automatically retargets when the view moves
+        // between screens. This replaces the deprecated CVDisplayLink and its
+        // unsafe C-callback bridging.
+        guard let trackingView = window?.contentView else { return }
 
-        guard let displayLink = link else {
-            // Fallback to timer if CVDisplayLink creation fails
-            startTimerTracking()
-            return
-        }
-
-        self.displayLink = displayLink
-
-        // Create context to pass self reference to C callback
-        displayLinkContext = DisplayLinkContext(controller: self)
-
-        let callback: CVDisplayLinkOutputCallback = { _, _, _, _, _, context in
-            guard let context = context else { return kCVReturnSuccess }
-            let linkContext = Unmanaged<DisplayLinkContext>.fromOpaque(context).takeUnretainedValue()
-
-            Task { @MainActor in
-                linkContext.controller?.updateWindowFrame()
-            }
-
-            return kCVReturnSuccess
-        }
-
-        let contextPointer = Unmanaged.passUnretained(displayLinkContext!).toOpaque()
-        CVDisplayLinkSetOutputCallback(displayLink, callback, contextPointer)
-        CVDisplayLinkStart(displayLink)
+        let link = trackingView.displayLink(target: self, selector: #selector(displayLinkFired))
+        link.add(to: .main, forMode: .common)
+        self.displayLink = link
     }
 
-    /// Fallback timer-based tracking if CVDisplayLink fails
-    private func startTimerTracking() {
-        Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.updateWindowFrame()
-            }
-        }
+    /// CADisplayLink callback — invoked on the main thread each frame.
+    @objc private func displayLinkFired() {
+        updateWindowFrame()
     }
 
     private func setupWorkspaceObservers() {
@@ -364,7 +350,18 @@ public final class OverlayWindowController: NSWindowController {
     }
 
     private func updateWindowFrame() {
-        guard let targetFrame = inspector.getTargetWindowFrame() else { return }
+        guard let targetFrame = inspector.getTargetWindowFrame() else {
+            if lastWindowFrameAvailable != false {
+                lastWindowFrameAvailable = false
+                log.warning("Target window frame unavailable for \(self.targetApp.name, privacy: .public) — overlay cannot cover the window, so hover/click will not work. (App may have no focused window, or exposes no AX window.)")
+            }
+            return
+        }
+
+        if lastWindowFrameAvailable != true {
+            lastWindowFrameAvailable = true
+            log.debug("Target window frame resolved: \(String(describing: targetFrame), privacy: .public)")
+        }
 
         // Convert from AX coordinate system (origin at top-left of primary screen)
         // to AppKit coordinate system (origin at bottom-left)
@@ -522,15 +519,20 @@ public final class OverlayWindowController: NSWindowController {
         }
     }
 
+    /// Clear all hover state (highlight, badge hover, and the element label).
+    private func clearHover() {
+        overlayState.highlightFrame = nil
+        overlayState.hoveredBadgeIndex = nil
+        elementLabelController.hide()
+    }
+
     private func handleMouseMoved(_ screenLocation: NSPoint) {
         // Block hover highlighting while popover is active (modal state)
         guard !isPopoverActive else { return }
 
         // Block hover highlighting when mouse is over an exclusion zone (e.g., toolbar)
         if isLocationInExclusionZone(screenLocation) {
-            overlayState.highlightFrame = nil
-            overlayState.hoveredBadgeIndex = nil
-            elementLabelController.hide()
+            clearHover()
             return
         }
 
@@ -543,18 +545,14 @@ public final class OverlayWindowController: NSWindowController {
 
         if !window.frame.contains(screenLocation) {
             // Mouse is outside the target app's window - clear highlight
-            overlayState.highlightFrame = nil
-            overlayState.hoveredBadgeIndex = nil
-            elementLabelController.hide()
+            clearHover()
             return
         }
 
         // Block hover highlighting if the target app's window is NOT the frontmost
         // window at this position (i.e., another app's window is covering it)
         if !isTargetAppWindowFrontmostAt(screenLocation) {
-            overlayState.highlightFrame = nil
-            overlayState.hoveredBadgeIndex = nil
-            elementLabelController.hide()
+            clearHover()
             return
         }
 
@@ -583,7 +581,7 @@ public final class OverlayWindowController: NSWindowController {
         // Convert to AX coordinate system (flip Y using primary screen height)
         let primaryHeight = NSScreen.primaryScreenHeight
         guard primaryHeight > 0 else {
-            print("[Loupe] handleMouseMoved: no primary screen")
+            log.error("handleMouseMoved: no primary screen")
             return
         }
 
@@ -592,16 +590,20 @@ public final class OverlayWindowController: NSWindowController {
             y: primaryHeight - screenLocation.y
         )
 
-        // Query the accessibility element at this position
+        // Query the accessibility element at this position. This must run on
+        // every move: nested elements share overlapping frames (a container's
+        // frame contains its children), so the resolved element can change even
+        // while the cursor stays within the previous element's bounds.
         inspector.updateElementAtPosition(axPoint)
 
         // Update highlight frame using shared coordinate conversion
         if let element = inspector.currentElement {
             let localFrame = convertAXFrameToLocal(element.frame)
-            overlayState.highlightFrame = localFrame
-
-            // Debug: Log highlight positioning (disabled - too noisy)
-            // print("[Loupe] HIGHLIGHT: element.frame(AX)=\(element.frame) → localFrame=\(String(describing: localFrame))")
+            // Only reassign when the frame actually changes, to avoid redundant
+            // Canvas redraws while hovering within a single element.
+            if overlayState.highlightFrame != localFrame {
+                overlayState.highlightFrame = localFrame
+            }
 
             // Show element label near the element (convert AX frame to screen coordinates)
             if let screenFrame = convertAXFrameToScreen(element.frame) {
@@ -716,11 +718,8 @@ public final class OverlayWindowController: NSWindowController {
         // Remove click monitor before closing
         removeClickMonitor()
 
-        if let link = displayLink {
-            CVDisplayLinkStop(link)
-            displayLink = nil
-        }
-        displayLinkContext = nil
+        displayLink?.invalidate()
+        displayLink = nil
 
         // Hide element label
         elementLabelController.hide()
@@ -1033,17 +1032,6 @@ class MouseTrackingNSView: NSView {
         } else {
             super.keyDown(with: event)
         }
-    }
-}
-
-// MARK: - CVDisplayLink Context
-
-/// Context object to safely pass OverlayWindowController reference to CVDisplayLink callback
-private final class DisplayLinkContext {
-    weak var controller: OverlayWindowController?
-
-    init(controller: OverlayWindowController) {
-        self.controller = controller
     }
 }
 

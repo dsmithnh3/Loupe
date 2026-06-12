@@ -18,6 +18,13 @@ CURRENT_PROJECT_VERSION = 2
 MACOSX_DEPLOYMENT_TARGET = 14.0
 
 // ==========================================
+// Build Hygiene
+// ==========================================
+// Modern header search behavior (silences the deprecated "traditional
+// headermap style" warning). Required to be NO for current toolchains.
+ALWAYS_SEARCH_USER_PATHS = NO
+
+// ==========================================
 // Info PLIST
 // ==========================================
 GENERATE_INFOPLIST_FILE = YES

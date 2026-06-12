@@ -2,11 +2,11 @@ import SwiftUI
 
 /// View showing the list of annotations with edit/delete capabilities
 public struct AnnotationListView: View {
-    @ObservedObject var store: AnnotationStore
+    let store: AnnotationStore
     let onCopyFeedback: () -> Void
 
     public init(store: AnnotationStore, onCopyFeedback: @escaping () -> Void) {
-        self._store = ObservedObject(wrappedValue: store)
+        self.store = store
         self.onCopyFeedback = onCopyFeedback
     }
 

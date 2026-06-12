@@ -1,6 +1,9 @@
 import Foundation
 @preconcurrency import ApplicationServices
 import AppKit
+import os
+
+private let log = Logger(subsystem: "com.smughead.Loupe", category: "Accessibility")
 
 /// Service that wraps macOS Accessibility APIs for UI element inspection
 @MainActor
@@ -29,7 +32,7 @@ public final class AccessibilityInspector {
     /// Check if accessibility permission is granted
     public func checkAccessibilityPermission() {
         let trusted = AXIsProcessTrusted()
-        print("[Loupe] Accessibility check: \(trusted ? "GRANTED" : "DENIED")")
+        log.info("Accessibility check: \(trusted ? "GRANTED" : "DENIED", privacy: .public)")
         isAccessibilityEnabled = trusted
     }
 
@@ -58,8 +61,22 @@ public final class AccessibilityInspector {
 
     /// Set the target application to inspect
     public func setTargetApp(_ app: TargetApp) {
-        targetAppElement = AXUIElementCreateApplication(app.id)
+        let appElement = AXUIElementCreateApplication(app.id)
+        targetAppElement = appElement
         currentElement = nil
+        forceEnableAccessibility(on: appElement, appName: app.name)
+    }
+
+    /// Force-build the accessibility tree on apps that ship it disabled by default.
+    ///
+    /// Chromium/Electron apps (and some Java apps) expose an empty AX tree until an
+    /// assistive technology explicitly wakes it. Setting `AXManualAccessibility`
+    /// (the Chromium opt-in) and `AXEnhancedUserInterface` (what VoiceOver sets)
+    /// makes those apps build their element hierarchy so they become inspectable.
+    private func forceEnableAccessibility(on appElement: AXUIElement, appName: String) {
+        let manual = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let enhanced = AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        log.debug("Force-enable AX for \(appName, privacy: .public): manual=\(manual.rawValue) enhanced=\(enhanced.rawValue)")
     }
 
     /// Clear the target application
@@ -172,6 +189,21 @@ public final class AccessibilityInspector {
         )
     }
 
+    // MARK: - Safe CF Casts
+
+    /// Safely cast an AX attribute return value to `AXUIElement` (type-checked, never traps).
+    /// Loupe inspects untrusted third-party apps, so AX returns must not be force-cast.
+    private func asAXUIElement(_ value: CFTypeRef) -> AXUIElement? {
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    /// Safely cast an AX attribute return value to `AXValue` (type-checked, never traps).
+    private func asAXValue(_ value: CFTypeRef) -> AXValue? {
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        return (value as! AXValue)
+    }
+
     private func getStringAttribute(_ element: AXUIElement, _ attribute: CFString) -> String? {
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(element, attribute, &value)
@@ -191,16 +223,8 @@ public final class AccessibilityInspector {
 
         guard result == .success, let cfValue = value else { return nil }
 
-        if let boolValue = cfValue as? Bool {
-            return boolValue
-        }
-
-        // CFBoolean handling
-        if CFGetTypeID(cfValue) == CFBooleanGetTypeID() {
-            return CFBooleanGetValue(cfValue as! CFBoolean)
-        }
-
-        return nil
+        // CFBoolean is toll-free bridged to Bool via the conditional cast.
+        return cfValue as? Bool
     }
 
     private func getIntAttribute(_ element: AXUIElement, _ attribute: CFString) -> Int? {
@@ -226,16 +250,16 @@ public final class AccessibilityInspector {
         var position = CGPoint.zero
         var size = CGSize.zero
 
-        if posResult == .success, let posValue = positionValue {
+        if posResult == .success, let posValue = positionValue, let axPos = asAXValue(posValue) {
             var point = CGPoint.zero
-            if AXValueGetValue(posValue as! AXValue, .cgPoint, &point) {
+            if AXValueGetValue(axPos, .cgPoint, &point) {
                 position = point
             }
         }
 
-        if sizeResult == .success, let szValue = sizeValue {
+        if sizeResult == .success, let szValue = sizeValue, let axSize = asAXValue(szValue) {
             var sz = CGSize.zero
-            if AXValueGetValue(szValue as! AXValue, .cgSize, &sz) {
+            if AXValueGetValue(axSize, .cgSize, &sz) {
                 size = sz
             }
         }
@@ -260,8 +284,8 @@ public final class AccessibilityInspector {
             var parentValue: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentValue)
 
-            if result == .success, let parent = parentValue {
-                current = (parent as! AXUIElement)
+            if result == .success, let parent = parentValue, let parentEl = asAXUIElement(parent) {
+                current = parentEl
             } else {
                 current = nil
             }
@@ -288,13 +312,13 @@ public final class AccessibilityInspector {
         var parentValue: CFTypeRef?
         let parentResult = AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parentValue)
 
-        guard parentResult == .success, let parent = parentValue else {
+        guard parentResult == .success, let parent = parentValue, let parentEl = asAXUIElement(parent) else {
             return siblings
         }
 
         // Get children of parent
         var childrenValue: CFTypeRef?
-        let childrenResult = AXUIElementCopyAttributeValue(parent as! AXUIElement, kAXChildrenAttribute as CFString, &childrenValue)
+        let childrenResult = AXUIElementCopyAttributeValue(parentEl, kAXChildrenAttribute as CFString, &childrenValue)
 
         guard childrenResult == .success, let children = childrenValue as? [AXUIElement] else {
             return siblings
@@ -394,8 +418,8 @@ public final class AccessibilityInspector {
             var parentValue: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentValue)
 
-            if result == .success, let parent = parentValue {
-                current = (parent as! AXUIElement)
+            if result == .success, let parent = parentValue, let parentEl = asAXUIElement(parent) {
+                current = parentEl
             } else {
                 break
             }
@@ -440,7 +464,7 @@ public final class AccessibilityInspector {
         }
 
         if CFGetTypeID(value) == CFBooleanGetTypeID() {
-            return CFBooleanGetValue(value as! CFBoolean) ? "true" : "false"
+            return (value as! NSNumber).boolValue ? "true" : "false"
         }
 
         if let number = value as? NSNumber {
@@ -452,8 +476,7 @@ public final class AccessibilityInspector {
         }
 
         // AXValue (position, size, etc.)
-        if CFGetTypeID(value) == AXValueGetTypeID() {
-            let axValue = value as! AXValue
+        if let axValue = asAXValue(value) {
             let type = AXValueGetType(axValue)
 
             switch type {
@@ -489,6 +512,13 @@ public final class AccessibilityInspector {
     }
 
     // MARK: - Region Selection
+
+    // TODO: [Region selection — unfinished feature] Currently unused (see
+    // SelectionRegion). The grid-sampling approach below fires a synchronous,
+    // cross-process AXUIElementCopyElementAtPosition for every 20pt point on the
+    // main actor — a large region means hundreds of blocking AX round-trips and a
+    // main-thread stall. Before wiring this up, rewrite it to walk the target's AX
+    // child tree and filter by frame intersection, off the main actor.
 
     /// Find all elements within a screen region
     /// - Parameter region: The region in AX coordinates (top-left origin)
@@ -554,8 +584,8 @@ public final class AccessibilityInspector {
             return getFrameAttribute(firstWindow)
         }
 
-        guard let window = windowValue else { return nil }
-        return getFrameAttribute(window as! AXUIElement)
+        guard let window = windowValue, let windowEl = asAXUIElement(window) else { return nil }
+        return getFrameAttribute(windowEl)
     }
 
     /// Get the title of the target app's focused window
@@ -572,8 +602,8 @@ public final class AccessibilityInspector {
 
         let windowElement: AXUIElement
 
-        if result == .success, let window = windowValue {
-            windowElement = window as! AXUIElement
+        if result == .success, let window = windowValue, let windowEl = asAXUIElement(window) {
+            windowElement = windowEl
         } else {
             // Try getting the first window instead
             var windowsValue: CFTypeRef?
