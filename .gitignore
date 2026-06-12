@@ -5,6 +5,9 @@
 ## User settings
 xcuserdata/
 
+## Per-developer signing (keep personal Team IDs out of the repo; .example stays tracked)
+Config/Local.xcconfig
+
 ## Obj-C/Swift specific
 *.hmap
 
