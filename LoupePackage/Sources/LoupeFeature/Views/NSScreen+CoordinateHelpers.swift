@@ -9,8 +9,13 @@ extension NSScreen {
     /// as the user works across monitors. AX coordinates are always relative
     /// to the primary screen's top-left corner, so Y-flip calculations must
     /// use the primary screen's height — not the focused screen's height.
+    ///
+    /// The primary screen is the one whose frame origin is `(0, 0)` (the menu-bar
+    /// display that anchors the global coordinate space). `screens.first` is
+    /// usually that screen but isn't guaranteed across all arrangements, so we
+    /// resolve it explicitly and fall back to the array order.
     static var primaryScreen: NSScreen? {
-        screens.first
+        screens.first { $0.frame.origin == .zero } ?? screens.first
     }
 
     /// Height of the primary screen, used for the AX ↔ AppKit Y-flip formula.

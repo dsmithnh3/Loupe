@@ -379,7 +379,6 @@ final class AnnotationPopoverController {
         preferredEdge: NSRectEdge
     ) -> NSPoint {
         var origin: NSPoint
-        let edgeName: String
 
         // Position the popover adjacent to the element's edge, vertically/horizontally centered
         switch preferredEdge {
@@ -389,42 +388,30 @@ final class AnnotationPopoverController {
                 x: elementFrame.minX - contentSize.width - panelOffset,
                 y: elementFrame.midY - contentSize.height / 2
             )
-            edgeName = "minX (left of element)"
         case .maxX:
             // Panel appears to the right of element
             origin = NSPoint(
                 x: elementFrame.maxX + panelOffset,
                 y: elementFrame.midY - contentSize.height / 2
             )
-            edgeName = "maxX (right of element)"
         case .minY:
             // Panel appears above element (in AppKit coords, minY is bottom, so "above" means higher Y)
             origin = NSPoint(
                 x: elementFrame.midX - contentSize.width / 2,
                 y: elementFrame.maxY + panelOffset
             )
-            edgeName = "minY (above element)"
         case .maxY:
             // Panel appears below element
             origin = NSPoint(
                 x: elementFrame.midX - contentSize.width / 2,
                 y: elementFrame.minY - contentSize.height - panelOffset
             )
-            edgeName = "maxY (below element)"
         @unknown default:
             origin = NSPoint(
                 x: elementFrame.maxX + panelOffset,
                 y: elementFrame.midY - contentSize.height / 2
             )
-            edgeName = "unknown"
         }
-
-        // Verbose positioning logs disabled
-        // print("[Loupe] calculatePanelOrigin:")
-        // print("[Loupe]   elementFrame = \(elementFrame)")
-        // print("[Loupe]   contentSize = \(contentSize)")
-        // print("[Loupe]   preferredEdge = \(edgeName)")
-        // print("[Loupe]   calculated origin = \(origin)")
 
         // Ensure panel stays on screen (use the screen containing the element, not the focused screen)
         if let screen = NSScreen.screen(containing: elementFrame) ?? NSScreen.primaryScreen {

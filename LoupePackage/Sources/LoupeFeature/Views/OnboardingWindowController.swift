@@ -57,7 +57,7 @@ public final class OnboardingWindowController {
 
         self.window = window
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
 
         startPermissionPolling()
     }

@@ -1,6 +1,14 @@
 import Foundation
 import CoreGraphics
 
+// TODO: [Region selection — unfinished feature] Marquee/rubber-band multi-select:
+// Shift+Drag a rectangle over the target app to capture every AX element inside it
+// as one annotation unit (optionally with a screenshot). Currently scaffolding only —
+// no gesture handler, marquee rendering, or annotation wiring exists yet. Before
+// shipping this, also replace AccessibilityInspector.elementsInRegion's blocking
+// grid-sampling with an async AX child-tree walk (see note there). Either finish or
+// remove this scaffold; do not ship it half-built.
+
 /// Represents a region selected by the user containing multiple elements
 public struct SelectionRegion: Identifiable {
     public let id: UUID

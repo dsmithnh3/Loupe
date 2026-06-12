@@ -1,5 +1,5 @@
 import AppKit
-import Combine
+import Observation
 import SwiftUI
 
 /// Controller for the floating toolbar window
@@ -11,17 +11,26 @@ import SwiftUI
 /// and adjust the window origin to keep the RIGHT edge anchored. This creates the
 /// effect of the toolbar growing leftward when expanding.
 @MainActor
-public final class FloatingToolbarWindowController: NSWindowController, ObservableObject {
+@Observable
+public final class FloatingToolbarWindowController: NSWindowController {
 
-    // MARK: - Published State
+    // MARK: - Observable State
 
-    @Published public var isExpanded = false
-    @Published public var showCopySuccess = false
+    public var isExpanded = false {
+        didSet {
+            guard isExpanded != oldValue else { return }
+            // Capture the current right edge BEFORE SwiftUI resizes the window,
+            // so handleWindowResize can keep the right edge anchored.
+            anchoredRightEdge = window?.frame.maxX
+            handleExpandedChange(isExpanded)
+        }
+    }
+    public var showCopySuccess = false
 
     // MARK: - App Selection State
 
-    @Published public var selectedApp: TargetApp?
-    @Published public var availableApps: [TargetApp] = []
+    public var selectedApp: TargetApp?
+    public var availableApps: [TargetApp] = []
 
     // MARK: - Callbacks
 
@@ -37,15 +46,14 @@ public final class FloatingToolbarWindowController: NSWindowController, Observab
     // MARK: - Private State
 
     var annotationStore: AnnotationStore?
-    private var hostingView: NSHostingView<AnyView>?
-    private var cancellables = Set<AnyCancellable>()
-    private var frameObserver: NSObjectProtocol?
+    @ObservationIgnored private var hostingView: NSHostingView<AnyView>?
+    @ObservationIgnored private var frameObserver: NSObjectProtocol?
 
     /// Tracks the right edge position to anchor during resize
-    private var anchoredRightEdge: CGFloat?
+    @ObservationIgnored private var anchoredRightEdge: CGFloat?
 
-    /// Published annotation count for reactive updates
-    @Published private(set) var annotationCount: Int = 0
+    /// Reactive annotation count, derived from the (observable) annotation store.
+    var annotationCount: Int { annotationStore?.annotations.count ?? 0 }
 
     /// Settings for output format and naming style
     public let settings = LoupeSettings()
@@ -91,16 +99,10 @@ public final class FloatingToolbarWindowController: NSWindowController, Observab
 
     // MARK: - Configuration
 
-    /// Set the annotation store to observe for badge counts
+    /// Set the annotation store. `annotationCount` derives from it reactively
+    /// via Observation — no manual subscription needed.
     public func setAnnotationStore(_ store: AnnotationStore) {
         self.annotationStore = store
-        self.annotationCount = store.annotations.count
-
-        // Observe annotation changes via Combine
-        store.$annotations
-            .map(\.count)
-            .receive(on: RunLoop.main)
-            .assign(to: &$annotationCount)
     }
 
     // MARK: - Setup
@@ -118,17 +120,8 @@ public final class FloatingToolbarWindowController: NSWindowController, Observab
     }
 
     private func setupObservers() {
-        // Observe isExpanded changes to trigger inspection callbacks
-        // and capture the anchor point BEFORE SwiftUI resizes the window
-        $isExpanded
-            .dropFirst() // Skip initial value
-            .sink { [weak self] expanded in
-                guard let self = self, let window = self.window else { return }
-                // Capture current right edge BEFORE the resize happens
-                self.anchoredRightEdge = window.frame.maxX
-                self.handleExpandedChange(expanded)
-            }
-            .store(in: &cancellables)
+        // isExpanded changes are handled by its didSet (capture anchor + fire
+        // expand/collapse callbacks) — no Combine subscription required.
 
         // Observe window frame changes to adjust origin (keep right edge anchored)
         frameObserver = NotificationCenter.default.addObserver(
@@ -136,7 +129,10 @@ public final class FloatingToolbarWindowController: NSWindowController, Observab
             object: window,
             queue: .main
         ) { [weak self] _ in
-            self?.handleWindowResize()
+            // Delivered on the main queue, so we are already on the main actor.
+            MainActor.assumeIsolated {
+                self?.handleWindowResize()
+            }
         }
     }
 
@@ -188,7 +184,7 @@ public final class FloatingToolbarWindowController: NSWindowController, Observab
     }
 
     private func positionWindow() {
-        guard let window = window, let screen = NSScreen.main else { return }
+        guard window != nil, let screen = NSScreen.main else { return }
 
         // Wait briefly for SwiftUI to lay out content and determine size
         DispatchQueue.main.async { [weak self] in
@@ -248,10 +244,10 @@ public final class FloatingToolbarWindowController: NSWindowController, Observab
 
 // MARK: - SwiftUI Host View
 
-/// A SwiftUI wrapper that observes the controller and renders the toolbar
-/// This allows proper reactive updates when @Published properties change
+/// A SwiftUI wrapper that observes the controller and renders the toolbar.
+/// Reads of the controller's @Observable properties in `body` drive reactive updates.
 private struct FloatingToolbarHostView: View {
-    @ObservedObject var controller: FloatingToolbarWindowController
+    let controller: FloatingToolbarWindowController
 
     var body: some View {
         FloatingToolbarView(
@@ -274,7 +270,8 @@ private struct FloatingToolbarHostView: View {
                 controller.onCopyFeedback?()
                 controller.showCopySuccess = true
                 // Reset after delay
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1.5))
                     controller.showCopySuccess = false
                 }
             },

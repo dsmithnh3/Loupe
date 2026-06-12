@@ -229,7 +229,8 @@ public final class AppCoordinator {
         }
 
         // Show toolbar tooltip after fade-in completes (0.4s animation + 0.4s extra delay)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(0.8))
             guard let self, let toolbarWindow = self.floatingToolbar.window else { return }
             self.toolbarTipController.showIfNeeded(relativeTo: toolbarWindow)
         }
