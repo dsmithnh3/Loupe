@@ -1,0 +1,14 @@
+// Local.xcconfig.example
+//
+// Per-developer signing configuration. This file is a TEMPLATE and is committed.
+//
+// To build and sign the app locally:
+//   1. Copy this file to Config/Local.xcconfig   (that copy is git-ignored)
+//   2. Set DEVELOPMENT_TEAM to your own Apple Developer Team ID
+//      (Xcode ▸ Settings ▸ Accounts ▸ your team, or developer.apple.com/account → Membership)
+//
+// Config/Shared.xcconfig optionally includes Config/Local.xcconfig, so this value
+// flows into every build configuration. Leaving Local.xcconfig absent is fine —
+// the include is a no-op and Xcode will simply report no signing team.
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

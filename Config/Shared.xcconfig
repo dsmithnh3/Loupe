@@ -39,10 +39,20 @@ ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 // ==========================================
 ENABLE_HARDENED_RUNTIME = YES
 CODE_SIGN_STYLE = Automatic
-DEVELOPMENT_TEAM = SDSL569695
+// DEVELOPMENT_TEAM is intentionally NOT set here. Each developer provides their
+// own Apple Team ID via an untracked Config/Local.xcconfig (see the optional
+// include at the end of this file, and Config/Local.xcconfig.example). This keeps
+// personal Team IDs out of the public repository.
 
 // ==========================================
 // Entitlements
 // ==========================================
 // AI agents can modify Config/Loupe.entitlements to add capabilities
 CODE_SIGN_ENTITLEMENTS = Config/Loupe.entitlements
+
+// ==========================================
+// Per-developer local overrides (untracked)
+// ==========================================
+// Optional include — a no-op if the file is absent. Create Config/Local.xcconfig
+// from Config/Local.xcconfig.example to set your DEVELOPMENT_TEAM for signing.
+#include? "Local.xcconfig"
