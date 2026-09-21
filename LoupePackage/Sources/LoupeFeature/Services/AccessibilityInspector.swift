@@ -159,6 +159,14 @@ public final class AccessibilityInspector {
         )
     }
 
+    /// Fill `allAttributes` once at click/Copy time (not on hover).
+    public func withAllAttributes(_ info: AXElementInfo) -> AXElementInfo {
+        if let existing = info.allAttributes, !existing.isEmpty {
+            return info
+        }
+        return extractElementInfoForensic(from: info.element) ?? info
+    }
+
     /// Extract element info with all attributes for forensic output
     public func extractElementInfoForensic(from element: AXUIElement) -> AXElementInfo? {
         guard let info = extractElementInfo(from: element) else { return nil }
@@ -509,47 +517,6 @@ public final class AccessibilityInspector {
         let typeID = CFGetTypeID(value)
         let typeName = CFCopyTypeIDDescription(typeID) as String? ?? "unknown"
         return "<\(typeName)>"
-    }
-
-    // MARK: - Region Selection
-
-    // TODO: [Region selection — unfinished feature] Currently unused (see
-    // SelectionRegion). The grid-sampling approach below fires a synchronous,
-    // cross-process AXUIElementCopyElementAtPosition for every 20pt point on the
-    // main actor — a large region means hundreds of blocking AX round-trips and a
-    // main-thread stall. Before wiring this up, rewrite it to walk the target's AX
-    // child tree and filter by frame intersection, off the main actor.
-
-    /// Find all elements within a screen region
-    /// - Parameter region: The region in AX coordinates (top-left origin)
-    /// - Returns: Array of elements found within the region
-    public func elementsInRegion(_ region: CGRect) -> [AXElementInfo] {
-        guard targetAppElement != nil else { return [] }
-
-        var elements: [AXElementInfo] = []
-        var seenFrames = Set<String>()
-
-        // Sample points in a grid pattern within the region
-        let stepSize: CGFloat = 20  // Sample every 20 points
-        var y = region.minY + stepSize / 2
-
-        while y < region.maxY {
-            var x = region.minX + stepSize / 2
-            while x < region.maxX {
-                if let element = elementAt(screenPosition: CGPoint(x: x, y: y)) {
-                    // Use frame as a unique identifier to deduplicate
-                    let frameKey = "\(element.frame.origin.x),\(element.frame.origin.y),\(element.frame.width),\(element.frame.height)"
-                    if !seenFrames.contains(frameKey) {
-                        seenFrames.insert(frameKey)
-                        elements.append(element)
-                    }
-                }
-                x += stepSize
-            }
-            y += stepSize
-        }
-
-        return elements
     }
 
     // MARK: - Window Tracking

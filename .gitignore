@@ -81,3 +81,7 @@ DEBUG_CLICK_EVENTS.md
 
 # Environment files
 .env*
+
+# Python (scripts/todo-status.py)
+__pycache__/
+*.py[cod]

@@ -94,44 +94,190 @@ extension Array where Element == HierarchyNode {
 
 // MARK: - Search Pattern Generator
 
-/// Generates search patterns for AI agents to locate elements in code
+/// Generates search patterns for AI agents to locate elements in source.
+///
+/// Order is SwiftUI modifiers, then control constructors, then AppKit,
+/// then generic `Text("…")`. That way a button with an identifier is not
+/// mistaken for a `Text` view.
 public struct SearchPatternGenerator {
-    /// Generate search patterns for an element
-    /// - Parameters:
-    ///   - identifier: The element's accessibility identifier
-    ///   - title: The element's title
-    ///   - role: The element's AX role
-    /// - Returns: Array of regex patterns
+
     public static func patterns(identifier: String?, title: String?, role: String) -> [String] {
+        patterns(
+            identifier: identifier,
+            title: title,
+            role: role,
+            subrole: nil,
+            help: nil,
+            enabled: nil,
+            focused: nil
+        )
+    }
+
+    public static func patterns(
+        identifier: String?,
+        title: String?,
+        role: String,
+        subrole: String?,
+        help: String?,
+        enabled: Bool?,
+        focused: Bool?
+    ) -> [String] {
         var patterns: [String] = []
+        let id = nonempty(identifier)
+        let label = nonempty(title)
+        let tooltip = nonempty(help)
+        let swiftID = id.map(Self.swiftStringLiteral)
+        let swiftLabel = label.map(Self.swiftStringLiteral)
 
-        // Priority 1: Identifier-based patterns
-        if let identifier = identifier, !identifier.isEmpty {
-            patterns.append("accessibilityIdentifier.*\(identifier)")
-            patterns.append(".accessibilityIdentifier\\(\"\(identifier)\"\\)")
+        if let swiftID {
+            patterns.append(".accessibilityIdentifier(\"\(swiftID)\")")
+        }
+        if let swiftLabel {
+            patterns.append(".accessibilityLabel(\"\(swiftLabel)\")")
+        }
 
-            // SF Symbol patterns: identifier contains dots and no spaces
-            if looksLikeSFSymbol(identifier) {
-                patterns.append("Image\\(systemName: \"\(identifier)\"\\)")
-                patterns.append("systemSymbolName.*\(identifier)")
-                patterns.append("Label.*\(identifier)")
+        if let swiftID, looksLikeSFSymbol(id ?? "") {
+            patterns.append("Image(systemName: \"\(swiftID)\")")
+            if let swiftLabel {
+                patterns.append("Label(\"\(swiftLabel)\", systemImage: \"\(swiftID)\")")
+            } else {
+                patterns.append("Label(title: , systemImage: \"\(swiftID)\")")
             }
         }
 
-        // Priority 2: Title-based patterns
-        if let title = title, !title.isEmpty {
-            let escapedTitle = title.replacingOccurrences(of: "\"", with: "\\\"")
-            patterns.append("Text\\(\"\(escapedTitle)\"\\)")
-            patterns.append("Button\\(\"\(escapedTitle)\"\\)")
-            patterns.append("\(role).*\(escapedTitle)")
+        if let swiftLabel {
+            patterns.append(contentsOf: swiftUIConstructors(role: role, subrole: subrole, title: swiftLabel))
         }
 
-        return patterns
+        if let swiftID {
+            patterns.append(".identifier = \"\(swiftID)\"")
+        }
+        if let swiftLabel {
+            patterns.append("title = \"\(swiftLabel)\"")
+        }
+        if let tooltip {
+            patterns.append("toolTip = \"\(Self.swiftStringLiteral(tooltip))\"")
+        }
+
+        if let swiftLabel {
+            patterns.append("Text(\"\(swiftLabel)\")")
+        }
+
+        if let subrole, !subrole.isEmpty {
+            patterns.append("subrole: \(subrole)")
+        }
+        if let enabled {
+            patterns.append("enabled: \(enabled)")
+        }
+        if let focused, focused {
+            patterns.append("focused: true")
+        }
+
+        return uniquePreservingOrder(patterns)
     }
 
-    /// Heuristic: if the string contains dots and no spaces, it's likely an SF Symbol name
+    /// XCUITest / AX locator queries for the locators copy flavor.
+    public static func locatorPatterns(identifier: String?, title: String?, role: String) -> [String] {
+        var patterns: [String] = []
+        let id = nonempty(identifier)
+        let label = nonempty(title)
+        let query = xcuiQuery(role: role)
+
+        if let id {
+            let literal = swiftStringLiteral(id)
+            patterns.append("app.\(query)[\"\(literal)\"]")
+            patterns.append("app.descendants(matching: .any).matching(identifier: \"\(literal)\")")
+        }
+        if let label {
+            patterns.append("app.\(query)[\"\(swiftStringLiteral(label))\"]")
+        }
+
+        var ax = role
+        if let id {
+            ax += "[identifier=\"\(id)\"]"
+        } else if let label {
+            ax += "[title=\"\(label)\"]"
+        }
+        patterns.append(ax)
+
+        return uniquePreservingOrder(patterns)
+    }
+
+    private static func xcuiQuery(role: String) -> String {
+        let normalized = role.hasPrefix("AX") ? String(role.dropFirst(2)) : role
+        switch normalized {
+        case "Button": return "buttons"
+        case "TextField": return "textFields"
+        case "TextArea": return "textViews"
+        case "SearchField": return "searchFields"
+        case "StaticText": return "staticTexts"
+        case "CheckBox": return "checkBoxes"
+        case "RadioButton": return "radioButtons"
+        case "PopUpButton": return "popUpButtons"
+        case "ComboBox": return "comboBoxes"
+        case "MenuButton": return "menuButtons"
+        case "Link": return "links"
+        case "Image": return "images"
+        case "Slider": return "sliders"
+        case "Tab": return "tabs"
+        case "Table": return "tables"
+        case "Outline": return "outlines"
+        default: return "otherElements"
+        }
+    }
+
+    private static func swiftUIConstructors(role: String, subrole: String?, title: String) -> [String] {
+        let normalized = role.hasPrefix("AX") ? String(role.dropFirst(2)) : role
+        let sub = subrole.map { $0.hasPrefix("AX") ? String($0.dropFirst(2)) : $0 } ?? ""
+
+        switch normalized {
+        case "Button":
+            if sub == "Toggle" || sub == "Switch" {
+                return ["Toggle(\"\(title)\", isOn:)", "Button(\"\(title)\")"]
+            }
+            return ["Button(\"\(title)\")"]
+        case "CheckBox":
+            return ["Toggle(\"\(title)\", isOn:)"]
+        case "RadioButton":
+            return ["Picker", "Button(\"\(title)\")"]
+        case "PopUpButton", "ComboBox", "MenuButton":
+            return ["Picker(\"\(title)\", selection:)"]
+        case "TextField", "TextArea", "SearchField":
+            return ["TextField(\"\(title)\", text:)"]
+        case "Link":
+            return ["NavigationLink(\"\(title)\", destination:)", "Link(\"\(title)\", destination:)"]
+        case "StaticText":
+            return []
+        case "Image":
+            return []
+        case "Slider":
+            return ["Slider(value: , label: { Text(\"\(title)\") })"]
+        default:
+            if sub == "Toggle" || sub == "Switch" {
+                return ["Toggle(\"\(title)\", isOn:)"]
+            }
+            return []
+        }
+    }
+
+    private static func nonempty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
+    }
+
+    private static func swiftStringLiteral(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
     private static func looksLikeSFSymbol(_ name: String) -> Bool {
         name.contains(".") && !name.contains(" ")
+    }
+
+    private static func uniquePreservingOrder(_ items: [String]) -> [String] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0).inserted }
     }
 }
 
@@ -285,7 +431,15 @@ public struct AXElementInfo: Identifiable, Equatable {
 
     /// Search patterns that AI agents can use to find this element in code
     public var searchPatterns: [String] {
-        SearchPatternGenerator.patterns(identifier: identifier, title: title, role: role)
+        SearchPatternGenerator.patterns(
+            identifier: identifier,
+            title: title,
+            role: role,
+            subrole: subrole,
+            help: help,
+            enabled: enabled,
+            focused: focused
+        )
     }
 
     public static func == (lhs: AXElementInfo, rhs: AXElementInfo) -> Bool {
@@ -303,11 +457,20 @@ public struct TargetApp: Identifiable, Hashable {
     public let bundleIdentifier: String?
     public let icon: NSImage?
 
+    public init(id: pid_t, name: String, bundleIdentifier: String?, icon: NSImage? = nil) {
+        self.id = id
+        self.name = name
+        self.bundleIdentifier = bundleIdentifier
+        self.icon = icon
+    }
+
     public init(from app: NSRunningApplication) {
-        self.id = app.processIdentifier
-        self.name = app.localizedName ?? "Unknown"
-        self.bundleIdentifier = app.bundleIdentifier
-        self.icon = app.icon
+        self.init(
+            id: app.processIdentifier,
+            name: app.localizedName ?? "Unknown",
+            bundleIdentifier: app.bundleIdentifier,
+            icon: app.icon
+        )
     }
 
     public func hash(into hasher: inout Hasher) {

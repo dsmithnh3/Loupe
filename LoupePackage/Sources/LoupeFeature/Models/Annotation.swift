@@ -13,6 +13,9 @@ public struct Annotation: Identifiable, Equatable {
     public let elementIdentifier: String?
     public let elementTitle: String?
     public let elementValue: String?
+    public let elementHelp: String?
+    public let elementEnabled: Bool?
+    public let elementFocused: Bool?
     public let hierarchyPath: [HierarchyNode]
     public let windowTitle: String?
     public let appName: String
@@ -23,9 +26,6 @@ public struct Annotation: Identifiable, Equatable {
     public let siblings: [SiblingInfo]
     public let windowLevel: Int?
     public let allAttributes: [String: String]?
-
-    // Region ID if this annotation was created from a multi-select region
-    public let regionId: UUID?
 
     /// Sibling context as a formatted string (backward-compatible computed property)
     public var siblingContext: String? {
@@ -43,14 +43,16 @@ public struct Annotation: Identifiable, Equatable {
         elementIdentifier: String?,
         elementTitle: String? = nil,
         elementValue: String? = nil,
+        elementHelp: String? = nil,
+        elementEnabled: Bool? = nil,
+        elementFocused: Bool? = nil,
         hierarchyPath: [HierarchyNode] = [],
         windowTitle: String? = nil,
         appName: String = "",
         bundleIdentifier: String? = nil,
         siblings: [SiblingInfo] = [],
         windowLevel: Int? = nil,
-        allAttributes: [String: String]? = nil,
-        regionId: UUID? = nil
+        allAttributes: [String: String]? = nil
     ) {
         self.id = id
         self.badgeNumber = badgeNumber
@@ -61,6 +63,9 @@ public struct Annotation: Identifiable, Equatable {
         self.elementIdentifier = elementIdentifier
         self.elementTitle = elementTitle
         self.elementValue = elementValue
+        self.elementHelp = elementHelp
+        self.elementEnabled = elementEnabled
+        self.elementFocused = elementFocused
         self.hierarchyPath = hierarchyPath
         self.windowTitle = windowTitle
         self.appName = appName
@@ -69,7 +74,36 @@ public struct Annotation: Identifiable, Equatable {
         self.siblings = siblings
         self.windowLevel = windowLevel
         self.allAttributes = allAttributes
-        self.regionId = regionId
+    }
+
+    /// One-shot payload for Copy this. Badge is always 1; not inserted into the store.
+    public static func ephemeral(
+        from element: AXElementInfo,
+        note: String,
+        windowTitle: String? = nil,
+        appName: String = "",
+        bundleIdentifier: String? = nil
+    ) -> Annotation {
+        Annotation(
+            badgeNumber: 1,
+            text: note,
+            elementFrame: element.frame,
+            elementRole: element.role,
+            elementSubrole: element.subrole,
+            elementIdentifier: element.identifier,
+            elementTitle: element.title,
+            elementValue: element.value,
+            elementHelp: element.help,
+            elementEnabled: element.enabled,
+            elementFocused: element.focused,
+            hierarchyPath: element.hierarchyPath,
+            windowTitle: windowTitle ?? element.windowTitle,
+            appName: appName,
+            bundleIdentifier: bundleIdentifier,
+            siblings: element.siblings,
+            windowLevel: element.windowLevel,
+            allAttributes: element.allAttributes
+        )
     }
 
     /// AI-friendly location string for identifying this element
@@ -148,6 +182,9 @@ public final class AnnotationStore {
             elementIdentifier: element.identifier,
             elementTitle: element.title,
             elementValue: element.value,
+            elementHelp: element.help,
+            elementEnabled: element.enabled,
+            elementFocused: element.focused,
             hierarchyPath: element.hierarchyPath,
             windowTitle: windowTitle,
             appName: appName,
@@ -186,5 +223,11 @@ public final class AnnotationStore {
     public func clear() {
         annotations.removeAll()
         nextBadgeNumber = 1
+    }
+
+    /// Append a ready-made annotation and advance the badge counter.
+    public func seed(_ annotation: Annotation) {
+        annotations.append(annotation)
+        nextBadgeNumber = max(nextBadgeNumber, annotation.badgeNumber + 1)
     }
 }

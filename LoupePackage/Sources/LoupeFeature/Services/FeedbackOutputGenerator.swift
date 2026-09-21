@@ -37,14 +37,30 @@ public struct FeedbackOutputGenerator {
     // MARK: - Search Patterns
 
     /// Generate search patterns prioritized for identifier-first lookup
-    /// - Parameter annotation: The annotation to generate patterns for
-    /// - Returns: Array of regex patterns
     private func searchPatterns(for annotation: Annotation) -> [String] {
         SearchPatternGenerator.patterns(
             identifier: annotation.elementIdentifier,
             title: annotation.elementTitle,
-            role: annotation.elementRole
+            role: annotation.elementRole,
+            subrole: annotation.elementSubrole,
+            help: annotation.elementHelp ?? attribute(annotation, "AXHelp"),
+            enabled: annotation.elementEnabled ?? boolAttribute(annotation, "AXEnabled"),
+            focused: annotation.elementFocused ?? boolAttribute(annotation, "AXFocused")
         )
+    }
+
+    private func attribute(_ annotation: Annotation, _ key: String) -> String? {
+        guard let value = annotation.allAttributes?[key], !value.isEmpty else { return nil }
+        return value
+    }
+
+    private func boolAttribute(_ annotation: Annotation, _ key: String) -> Bool? {
+        guard let value = attribute(annotation, key)?.lowercased() else { return nil }
+        switch value {
+        case "true", "1", "yes": return true
+        case "false", "0", "no": return false
+        default: return nil
+        }
     }
 
     // MARK: - Disambiguation
@@ -91,23 +107,17 @@ public struct FeedbackOutputGenerator {
         annotations: [Annotation],
         appName: String,
         bundleIdentifier: String?,
-        windowTitle: String?
+        windowTitle: String?,
+        windowFrame: CGRect?,
+        useLocators: Bool = false
     ) -> String {
-        var output = ""
-
-        // Header with screen info
-        output += "## App Feedback: \(appName)\n"
-        if let bundleId = bundleIdentifier {
-            output += "**Bundle ID:** \(bundleId)\n"
-        }
-        if let window = windowTitle {
-            output += "**Window:** \(window)\n"
-        }
-        if let screen = NSScreen.main {
-            let size = screen.frame.size
-            output += "**Screen:** \(Int(size.width))×\(Int(size.height))\n"
-        }
-        output += "\n"
+        var output = environmentHeader(
+            appName: appName,
+            bundleIdentifier: bundleIdentifier,
+            windowTitle: windowTitle,
+            windowFrame: windowFrame
+        )
+        output += "\n## App Feedback: \(appName)\n\n"
 
         if annotations.isEmpty {
             output += "_No annotations recorded._\n"
@@ -123,26 +133,28 @@ public struct FeedbackOutputGenerator {
                 output += "**Identifier:** \(identifier)\n"
             }
 
-            // Siblings (if available in the annotation)
             if let siblings = annotation.siblingContext, !siblings.isEmpty {
                 output += "**Siblings:** \(siblings)\n"
             }
 
-            // Window context
             if let window = annotation.windowTitle {
                 output += "**Window:** \(window)\n"
             }
 
-            // Search patterns
-            let patterns = searchPatterns(for: annotation)
+            let patterns = useLocators
+                ? SearchPatternGenerator.locatorPatterns(
+                    identifier: annotation.elementIdentifier,
+                    title: annotation.elementTitle,
+                    role: annotation.elementRole
+                )
+                : searchPatterns(for: annotation)
             if !patterns.isEmpty {
-                output += "**Search patterns:**\n"
+                output += useLocators ? "**Locators:**\n" : "**Search patterns:**\n"
                 for pattern in patterns {
                     output += "- `\(pattern)`\n"
                 }
             }
 
-            // Disambiguation hint
             if let hint = disambiguationHint(for: annotation) {
                 output += "**Disambiguation:** \(hint)\n"
             }
@@ -153,121 +165,160 @@ public struct FeedbackOutputGenerator {
         return output
     }
 
-    /// Generate forensic format output (detailed + all AX attributes and frame coordinates)
-    private func generateForensic(
-        annotations: [Annotation],
+    /// Leading environment block for every copy payload, including a future Copy-this path.
+    public func environmentHeader(
         appName: String,
         bundleIdentifier: String?,
-        windowTitle: String?
+        windowTitle: String?,
+        windowFrame: CGRect? = nil
     ) -> String {
-        var output = ""
+        onMain {
+            var lines: [String] = ["## Environment"]
+            let os = ProcessInfo.processInfo.operatingSystemVersion
+            lines.append("**macOS:** \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
 
-        // Full header
-        output += "## App Feedback: \(appName)\n"
-        if let bundleId = bundleIdentifier {
-            output += "**Bundle ID:** \(bundleId)\n"
+            let screen = screenForWindow(windowFrame)
+            let scale = screen?.backingScaleFactor ?? NSScreen.primaryScreen?.backingScaleFactor ?? 1
+            lines.append("**Scale:** \(formatScale(scale))×")
+
+            if let screen {
+                let size = screen.frame.size
+                lines.append("**Screen:** \(Int(size.width))×\(Int(size.height))")
+            }
+
+            if let windowFrame, windowFrame.width > 0, windowFrame.height > 0 {
+                lines.append("**Window size:** \(Int(windowFrame.width))×\(Int(windowFrame.height))")
+            }
+
+            if let windowTitle, !windowTitle.isEmpty {
+                lines.append("**Window:** \(windowTitle)")
+            }
+
+            lines.append("**Bundle ID:** \(bundleIdentifier ?? "unknown")")
+            lines.append("**App:** \(appName)")
+            lines.append("**Color scheme:** \(colorSchemeName())")
+            lines.append("**Accent color:** \(accentColorName())")
+
+            let workspace = NSWorkspace.shared
+            lines.append("**Reduce Transparency:** \(workspace.accessibilityDisplayShouldReduceTransparency ? "on" : "off")")
+            lines.append("**Reduce Motion:** \(workspace.accessibilityDisplayShouldReduceMotion ? "on" : "off")")
+            lines.append("**Increase Contrast:** \(workspace.accessibilityDisplayShouldIncreaseContrast ? "on" : "off")")
+            lines.append("**Locale:** \(Locale.current.identifier)")
+
+            return lines.joined(separator: "\n") + "\n"
         }
-        if let window = windowTitle {
-            output += "**Window:** \(window)\n"
+    }
+
+    private func onMain<T>(_ body: () -> T) -> T {
+        if Thread.isMainThread { return body() }
+        return DispatchQueue.main.sync(execute: body)
+    }
+
+    private func screenForWindow(_ windowFrame: CGRect?) -> NSScreen? {
+        guard let windowFrame else { return NSScreen.primaryScreen ?? NSScreen.main }
+        let primaryHeight = NSScreen.primaryScreenHeight
+        guard primaryHeight > 0 else { return NSScreen.primaryScreen ?? NSScreen.main }
+        let appKitRect = CGRect(
+            x: windowFrame.origin.x,
+            y: primaryHeight - windowFrame.origin.y - windowFrame.height,
+            width: windowFrame.width,
+            height: windowFrame.height
+        )
+        return NSScreen.screen(containing: appKitRect) ?? NSScreen.primaryScreen ?? NSScreen.main
+    }
+
+    private func formatScale(_ scale: CGFloat) -> String {
+        if scale == scale.rounded() {
+            return String(Int(scale))
         }
-        if let screen = NSScreen.main {
-            let size = screen.frame.size
-            output += "**Screen:** \(Int(size.width))×\(Int(size.height))\n"
+        return String(format: "%.2f", scale)
+    }
+
+    private func colorSchemeName() -> String {
+        if UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" {
+            return "dark"
         }
-        output += "\n"
-
-        if annotations.isEmpty {
-            output += "_No annotations recorded._\n"
-            return output
+        let matched = MainActor.assumeIsolated {
+            NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
         }
+        return matched == .darkAqua ? "dark" : "light"
+    }
 
-        for annotation in annotations {
-            let name = elementName(for: annotation)
-            output += "### \(annotation.badgeNumber). \(name)\n"
-            output += "**Location:** \(annotation.aiLocationString)\n"
-
-            if let identifier = annotation.elementIdentifier, !identifier.isEmpty {
-                output += "**Identifier:** \(identifier)\n"
-            }
-
-            // Siblings
-            if let siblings = annotation.siblingContext, !siblings.isEmpty {
-                output += "**Siblings:** \(siblings)\n"
-            }
-
-            // Window context with level
-            if let window = annotation.windowTitle {
-                if let level = annotation.windowLevel {
-                    output += "**Window:** \(window) (level: \(level))\n"
-                } else {
-                    output += "**Window:** \(window)\n"
-                }
-            }
-
-            // Element frame
-            let frame = annotation.elementFrame
-            output += "**Frame:** x=\(Int(frame.origin.x)), y=\(Int(frame.origin.y)), w=\(Int(frame.width)), h=\(Int(frame.height))\n"
-
-            // All attributes (forensic mode)
-            if let allAttrs = annotation.allAttributes, !allAttrs.isEmpty {
-                output += "**All Attributes:**\n"
-                for (key, value) in allAttrs.sorted(by: { $0.key < $1.key }) {
-                    output += "- \(key): \(value)\n"
-                }
-            }
-
-            // Search patterns
-            let patterns = searchPatterns(for: annotation)
-            if !patterns.isEmpty {
-                output += "**Search patterns:**\n"
-                for pattern in patterns {
-                    output += "- `\(pattern)`\n"
-                }
-            }
-
-            // Disambiguation hint
-            if let hint = disambiguationHint(for: annotation) {
-                output += "**Disambiguation:** \(hint)\n"
-            }
-
-            output += "**Feedback:** \(annotation.text)\n\n"
+    private func accentColorName() -> String {
+        let rgb = MainActor.assumeIsolated {
+            NSColor.controlAccentColor.usingColorSpace(.sRGB)
         }
-
-        return output
+        guard let rgb else {
+            return "system"
+        }
+        let r = Int((rgb.redComponent * 255).rounded())
+        let g = Int((rgb.greenComponent * 255).rounded())
+        let b = Int((rgb.blueComponent * 255).rounded())
+        return String(format: "#%02X%02X%02X", r, g, b)
     }
 
     // MARK: - Public API
 
+    public static let swiftUIFixPrefix = """
+        Fix this SwiftUI/AppKit UI. Prefer `.accessibilityIdentifier` over visible text. Badge numbers on the screenshot match the notes below.
+
+        """
+
     /// Generate markdown feedback document from annotations
-    /// - Parameters:
-    ///   - annotations: The list of annotations to include
-    ///   - appName: Name of the inspected application
-    ///   - bundleIdentifier: Bundle ID of the inspected application
-    ///   - windowTitle: Title of the inspected window
-    ///   - settings: Output settings (format selection)
-    /// - Returns: Formatted markdown string
     public func generateMarkdown(
         annotations: [Annotation],
         appName: String,
         bundleIdentifier: String?,
         windowTitle: String?,
-        settings: LoupeSettings
+        settings: LoupeSettings,
+        windowFrame: CGRect? = nil
     ) -> String {
-        switch settings.outputFormat {
-        case .detailed:
-            return generateDetailed(
+        generatePayload(
+            annotations: annotations,
+            appName: appName,
+            bundleIdentifier: bundleIdentifier,
+            windowTitle: windowTitle,
+            settings: settings,
+            windowFrame: windowFrame
+        ).clipboardText
+    }
+
+    public func generatePayload(
+        annotations: [Annotation],
+        appName: String,
+        bundleIdentifier: String?,
+        windowTitle: String?,
+        settings: LoupeSettings,
+        windowFrame: CGRect? = nil
+    ) -> CopyPayload {
+        let sidecar = encodeSidecarJSON(
+            annotations: annotations,
+            appName: appName,
+            bundleIdentifier: bundleIdentifier,
+            windowTitle: windowTitle,
+            windowFrame: windowFrame
+        )
+
+        switch settings.copyFlavor {
+        case .json:
+            return CopyPayload(clipboardText: sidecar, sidecarJSON: sidecar)
+        case .agentMarkdown, .swiftUIFixPrompt, .xcuiTest:
+            var text = generateDetailed(
                 annotations: annotations,
                 appName: appName,
                 bundleIdentifier: bundleIdentifier,
-                windowTitle: windowTitle
+                windowTitle: windowTitle,
+                windowFrame: windowFrame,
+                useLocators: settings.copyFlavor == .xcuiTest
             )
-        case .forensic:
-            return generateForensic(
-                annotations: annotations,
-                appName: appName,
-                bundleIdentifier: bundleIdentifier,
-                windowTitle: windowTitle
-            )
+            if settings.copyFlavor == .swiftUIFixPrompt {
+                text = Self.swiftUIFixPrefix + text
+            }
+            if settings.includeForensicSidecar {
+                text += "\n## Forensic sidecar\n\n```json\n\(sidecar)\n```\n"
+                return CopyPayload(clipboardText: text, sidecarJSON: sidecar)
+            }
+            return CopyPayload(clipboardText: text, sidecarJSON: nil)
         }
     }
 
@@ -276,51 +327,130 @@ public struct FeedbackOutputGenerator {
         annotations: [Annotation],
         appName: String,
         bundleIdentifier: String?,
-        windowTitle: String?
+        windowTitle: String?,
+        windowFrame: CGRect? = nil
     ) -> String {
         generateDetailed(
             annotations: annotations,
             appName: appName,
             bundleIdentifier: bundleIdentifier,
-            windowTitle: windowTitle
+            windowTitle: windowTitle,
+            windowFrame: windowFrame
         )
     }
 
-    /// Copy markdown to clipboard using specified settings
-    public func copyToClipboard(
+    private func encodeSidecarJSON(
         annotations: [Annotation],
         appName: String,
         bundleIdentifier: String?,
         windowTitle: String?,
-        settings: LoupeSettings
-    ) {
-        let markdown = generateMarkdown(
-            annotations: annotations,
-            appName: appName,
-            bundleIdentifier: bundleIdentifier,
-            windowTitle: windowTitle,
-            settings: settings
+        windowFrame: CGRect?
+    ) -> String {
+        let document = SidecarDocument(
+            environment: sidecarEnvironment(
+                appName: appName,
+                bundleIdentifier: bundleIdentifier,
+                windowTitle: windowTitle,
+                windowFrame: windowFrame
+            ),
+            annotations: annotations.map { annotation in
+                let frame = annotation.elementFrame
+                return SidecarAnnotation(
+                    badge: annotation.badgeNumber,
+                    role: annotation.elementRole,
+                    identifier: annotation.elementIdentifier,
+                    title: annotation.elementTitle,
+                    frame: SidecarFrame(
+                        x: Int(frame.origin.x),
+                        y: Int(frame.origin.y),
+                        width: Int(frame.width),
+                        height: Int(frame.height)
+                    ),
+                    location: annotation.aiLocationString,
+                    windowLevel: annotation.windowLevel,
+                    siblings: annotation.siblings.map(\.displayString),
+                    allAttributes: annotation.allAttributes,
+                    feedback: annotation.text
+                )
+            }
         )
-
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(markdown, forType: .string)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = (try? encoder.encode(document)) ?? Data("{}".utf8)
+        return String(data: data, encoding: .utf8) ?? "{}"
     }
 
-    /// Copy markdown to clipboard with default detailed format
-    public func copyToClipboard(
-        annotations: [Annotation],
+    private func sidecarEnvironment(
         appName: String,
         bundleIdentifier: String?,
-        windowTitle: String?
-    ) {
-        let markdown = generateMarkdown(
-            annotations: annotations,
-            appName: appName,
-            bundleIdentifier: bundleIdentifier,
-            windowTitle: windowTitle
-        )
-
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(markdown, forType: .string)
+        windowTitle: String?,
+        windowFrame: CGRect?
+    ) -> SidecarEnvironment {
+        onMain {
+            let os = ProcessInfo.processInfo.operatingSystemVersion
+            let screen = screenForWindow(windowFrame)
+            let scale = screen?.backingScaleFactor ?? NSScreen.primaryScreen?.backingScaleFactor ?? 1
+            var screenSize: String?
+            if let screen {
+                let size = screen.frame.size
+                screenSize = "\(Int(size.width))×\(Int(size.height))"
+            }
+            var windowSize: String?
+            if let windowFrame, windowFrame.width > 0, windowFrame.height > 0 {
+                windowSize = "\(Int(windowFrame.width))×\(Int(windowFrame.height))"
+            }
+            return SidecarEnvironment(
+                macos: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+                scale: formatScale(scale),
+                screen: screenSize,
+                windowSize: windowSize,
+                window: windowTitle,
+                bundleID: bundleIdentifier ?? "unknown",
+                app: appName,
+                colorScheme: colorSchemeName()
+            )
+        }
     }
+}
+
+/// Clipboard text plus optional forensic JSON for LastPayloadStore.
+public struct CopyPayload: Equatable {
+    public let clipboardText: String
+    public let sidecarJSON: String?
+}
+
+private struct SidecarDocument: Codable {
+    let environment: SidecarEnvironment
+    let annotations: [SidecarAnnotation]
+}
+
+private struct SidecarEnvironment: Codable {
+    let macos: String
+    let scale: String
+    let screen: String?
+    let windowSize: String?
+    let window: String?
+    let bundleID: String
+    let app: String
+    let colorScheme: String
+}
+
+private struct SidecarAnnotation: Codable {
+    let badge: Int
+    let role: String
+    let identifier: String?
+    let title: String?
+    let frame: SidecarFrame
+    let location: String
+    let windowLevel: Int?
+    let siblings: [String]
+    let allAttributes: [String: String]?
+    let feedback: String
+}
+
+private struct SidecarFrame: Codable {
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
 }

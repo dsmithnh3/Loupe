@@ -48,6 +48,7 @@ public final class FloatingToolbarWindowController: NSWindowController {
     var annotationStore: AnnotationStore?
     @ObservationIgnored private var hostingView: NSHostingView<AnyView>?
     @ObservationIgnored private var frameObserver: NSObjectProtocol?
+    @ObservationIgnored private var moveObserver: NSObjectProtocol?
 
     /// Tracks the right edge position to anchor during resize
     @ObservationIgnored private var anchoredRightEdge: CGFloat?
@@ -67,9 +68,9 @@ public final class FloatingToolbarWindowController: NSWindowController {
 
     public init() {
         // Create window - size will be determined by SwiftUI content
-        let window = NSWindow(
+        let window = ToolbarWindow(
             contentRect: NSRect(origin: .zero, size: NSSize(width: 64, height: 64)),
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -78,14 +79,21 @@ public final class FloatingToolbarWindowController: NSWindowController {
         window.backgroundColor = .clear
         window.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
         window.hasShadow = false
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = true
+        window.isFloatingPanel = true
+        window.hidesOnDeactivate = false
+        window.becomesKeyOnlyIfNeeded = true
 
         super.init(window: window)
 
         setupContent()
         setupObservers()
         positionWindow()
+
+        // Creating an NSWindow orders it on-screen by default. Keep it hidden
+        // until startApp() / show() so it cannot steal key status from onboarding.
+        window.orderOut(nil)
     }
 
     required init?(coder: NSCoder) {
@@ -105,12 +113,21 @@ public final class FloatingToolbarWindowController: NSWindowController {
         self.annotationStore = store
     }
 
+    /// Flash the Copy button checkmark after the pasteboard write finishes.
+    public func flashCopySuccess() {
+        showCopySuccess = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            showCopySuccess = false
+        }
+    }
+
     // MARK: - Setup
 
     private func setupContent() {
         let toolbarView = FloatingToolbarHostView(controller: self)
 
-        let hosting = NSHostingView(rootView: AnyView(toolbarView))
+        let hosting = FirstMouseHostingView(rootView: AnyView(toolbarView))
         hosting.frame = window?.contentView?.bounds ?? .zero
         hosting.autoresizingMask = [.width, .height]
 
@@ -129,9 +146,17 @@ public final class FloatingToolbarWindowController: NSWindowController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            // Delivered on the main queue, so we are already on the main actor.
             MainActor.assumeIsolated {
                 self?.handleWindowResize()
+            }
+        }
+        moveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.rememberRightEdge()
             }
         }
     }
@@ -178,9 +203,10 @@ public final class FloatingToolbarWindowController: NSWindowController {
 
             window.setFrame(newFrame, display: false)
         }
+    }
 
-        // Clear the anchor after handling
-        self.anchoredRightEdge = nil
+    private func rememberRightEdge() {
+        anchoredRightEdge = window?.frame.maxX
     }
 
     private func positionWindow() {
@@ -199,7 +225,8 @@ public final class FloatingToolbarWindowController: NSWindowController {
                 y: screenFrame.minY + 20
             )
 
-            window.setFrame(NSRect(origin: origin, size: size), display: true)
+            window.setFrame(NSRect(origin: origin, size: size), display: window.isVisible)
+            self.anchoredRightEdge = window.frame.maxX
         }
     }
 
@@ -221,9 +248,8 @@ public final class FloatingToolbarWindowController: NSWindowController {
         selectedApp = app
     }
 
-    /// Show the toolbar window
+    /// Show the toolbar without stealing key from the inspected app.
     public func show() {
-        showWindow(nil)
         window?.orderFront(nil)
     }
 
@@ -240,6 +266,21 @@ public final class FloatingToolbarWindowController: NSWindowController {
             show()
         }
     }
+}
+
+// MARK: - Nonactivating toolbar panel
+
+/// Borderless windows refuse key by default, which swallows SwiftUI clicks.
+/// A nonactivating panel can still become key for Settings / text, but
+/// `orderFront` does not yank key from the inspected app.
+private final class ToolbarWindow: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Lets the first click on an inactive toolbar both activate it and hit the control.
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 // MARK: - SwiftUI Host View
@@ -265,15 +306,10 @@ private struct FloatingToolbarHostView: View {
             availableApps: controller.availableApps,
             showCopySuccess: controller.showCopySuccess,
             annotationCount: controller.annotationCount,
+            annotationStore: controller.annotationStore,
             settings: controller.settings,
             onCopyFeedback: {
                 controller.onCopyFeedback?()
-                controller.showCopySuccess = true
-                // Reset after delay
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(1.5))
-                    controller.showCopySuccess = false
-                }
             },
             onClearAnnotations: {
                 controller.onClearAnnotations?()

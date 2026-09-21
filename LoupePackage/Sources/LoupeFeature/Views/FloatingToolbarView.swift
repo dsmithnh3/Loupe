@@ -81,8 +81,8 @@ private struct LiquidGlassBackground: View {
 /// Floating toolbar for controlling inspection and managing annotations
 ///
 /// Mental model:
-/// - Collapsed = inspection OFF, target app has focus
-/// - Expanded = inspection ON, Loupe owns focus
+/// - Collapsed = inspection OFF
+/// - Expanded = inspection ON (overlay visible; target app keeps key except the annotation popover)
 ///
 /// On macOS 26+, uses Apple's Liquid Glass morphing system with `GlassEffectContainer`
 /// and `glassEffectID` for true glass-to-glass morphing animations. The Exit button
@@ -93,6 +93,7 @@ public struct FloatingToolbarView: View {
     let availableApps: [TargetApp]
     let showCopySuccess: Bool
     let annotationCount: Int
+    let annotationStore: AnnotationStore?
     let settings: LoupeSettings
     let onCopyFeedback: () -> Void
     let onClearAnnotations: () -> Void
@@ -100,6 +101,7 @@ public struct FloatingToolbarView: View {
 
     /// State for settings popover
     @State private var isSettingsPopoverPresented = false
+    @State private var isAnnotationListPresented = false
 
     /// Namespace for glass effect morphing (macOS 26+)
     @Namespace private var glassNamespace
@@ -110,6 +112,7 @@ public struct FloatingToolbarView: View {
         availableApps: [TargetApp],
         showCopySuccess: Bool,
         annotationCount: Int,
+        annotationStore: AnnotationStore?,
         settings: LoupeSettings,
         onCopyFeedback: @escaping () -> Void,
         onClearAnnotations: @escaping () -> Void,
@@ -120,6 +123,7 @@ public struct FloatingToolbarView: View {
         self.availableApps = availableApps
         self.showCopySuccess = showCopySuccess
         self.annotationCount = annotationCount
+        self.annotationStore = annotationStore
         self.settings = settings
         self.onCopyFeedback = onCopyFeedback
         self.onClearAnnotations = onClearAnnotations
@@ -127,11 +131,22 @@ public struct FloatingToolbarView: View {
     }
 
     public var body: some View {
-        // Use Liquid Glass morphing on macOS 26+, fall back to legacy on earlier versions
-        if #available(macOS 26.0, *) {
-            morphingToolbar
-        } else {
-            legacyToolbar
+        Group {
+            if #available(macOS 26.0, *) {
+                morphingToolbar
+            } else {
+                legacyToolbar
+            }
+        }
+        .onChange(of: annotationCount) { _, count in
+            if count == 0 {
+                isAnnotationListPresented = false
+            }
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            if !expanded {
+                isAnnotationListPresented = false
+            }
         }
     }
 
@@ -163,34 +178,38 @@ public struct FloatingToolbarView: View {
     /// Uses a ZStack so the badge renders above the glass compositing layer.
     @available(macOS 26.0, *)
     private var collapsedMorphingContent: some View {
-        ZStack(alignment: .topTrailing) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 28, height: 28)
-                .saturation(0)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .frame(width: 52, height: 44)
-                .glassEffect(.regular.tint(.clear).interactive(), in: Circle())
-                .glassEffectID("toolbar", in: glassNamespace)
-                .padding(.top, 6)
-                .padding(.trailing, 6)
-
-            if annotationCount > 0 {
-                Text("\(annotationCount)")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.loupeBadge))
-            }
-        }
-        .contentShape(Circle())
-        .onTapGesture {
+        Button {
             withAnimation(.bouncy) {
                 isExpanded = true
             }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 28, height: 28)
+                    .saturation(0)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .frame(width: 52, height: 44)
+                    .glassEffect(.regular.tint(.clear), in: Circle())
+                    .glassEffectID("toolbar", in: glassNamespace)
+                    .padding(.top, 6)
+                    .padding(.trailing, 6)
+
+                if annotationCount > 0 {
+                    Text("\(annotationCount)")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.loupeBadge))
+                }
+            }
+            .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .help("Show Loupe")
+        .accessibilityLabel("Show Loupe")
     }
 
     /// Expanded state: Single unified glass effect spanning entire toolbar
@@ -206,6 +225,8 @@ public struct FloatingToolbarView: View {
 
             Divider()
                 .frame(height: 24)
+
+            annotationCountControl
 
             // Copy feedback (with success animation)
             CopyButton(
@@ -259,39 +280,38 @@ public struct FloatingToolbarView: View {
 
     // MARK: - Legacy Toolbar (Pre-macOS 26)
 
-    /// Single container that morphs between collapsed circle and expanded pill
-    /// Uses onTapGesture instead of Button to prevent accidental clicks during window dragging
+    /// Single container that morphs between collapsed circle and expanded pill.
     private var legacyToolbar: some View {
         // Single morphing container with crossfading content
         ZStack {
-            // Collapsed icon - fades out quickly as expansion starts
-            legacyCollapsedContent
-                .opacity(isExpanded ? 0 : 1)
-                .scaleEffect(isExpanded ? 0.3 : 1)
+            Button {
+                withAnimation(.smooth(duration: 0.4)) {
+                    isExpanded = true
+                }
+            } label: {
+                legacyCollapsedContent
+            }
+            .buttonStyle(.plain)
+            .help("Show Loupe")
+            .accessibilityLabel("Show Loupe")
+            .opacity(isExpanded ? 0 : 1)
+            .scaleEffect(isExpanded ? 0.3 : 1)
+            .allowsHitTesting(!isExpanded)
 
-            // Expanded toolbar - fades in as container expands
             legacyExpandedContent
                 .padding(8)
                 .opacity(isExpanded ? 1 : 0)
                 .scaleEffect(isExpanded ? 1 : 0.5)
+                .allowsHitTesting(isExpanded)
         }
-        // Animate container size between fixed values (both numeric = animatable)
         .frame(
-            width: isExpanded ? 288 : 58,
+            width: isExpanded ? 336 : 58,
             height: isExpanded ? 52 : 50
         )
         .loupeGlassBackground(cornerRadius: 14)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .contentShape(RoundedRectangle(cornerRadius: 14))
         .animation(.smooth(duration: 0.4), value: isExpanded)
-        .onTapGesture {
-            // Only expand when collapsed - when expanded, let inner buttons handle taps
-            if !isExpanded {
-                withAnimation(.smooth(duration: 0.4)) {
-                    isExpanded = true
-                }
-            }
-        }
         .contextMenu {
             Button("Quit Loupe") {
                 NSApplication.shared.terminate(nil)
@@ -334,6 +354,8 @@ public struct FloatingToolbarView: View {
 
             Divider()
                 .frame(height: 24)
+
+            annotationCountControl
 
             // Copy feedback (with success animation)
             CopyButton(
@@ -381,6 +403,56 @@ public struct FloatingToolbarView: View {
         }
     }
 
+    @ViewBuilder
+    private var annotationCountControl: some View {
+        if let store = annotationStore, annotationCount > 0 {
+            AnnotationCountButton(
+                count: annotationCount,
+                isPresented: $isAnnotationListPresented,
+                store: store,
+                onCopyFeedback: {
+                    onCopyFeedback()
+                    isAnnotationListPresented = false
+                }
+            )
+        }
+    }
+
+}
+
+// MARK: - Annotation Count Button
+
+/// Tappable count that presents the review list (edit/delete before copy-all).
+private struct AnnotationCountButton: View {
+    let count: Int
+    @Binding var isPresented: Bool
+    let store: AnnotationStore
+    let onCopyFeedback: () -> Void
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            VStack(spacing: 2) {
+                Text("\(count)")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.loupeBadge))
+                Text("Notes")
+                    .font(.system(size: 9))
+                    .foregroundColor(.secondary)
+            }
+            .frame(width: 40, height: 36)
+        }
+        .buttonStyle(ToolbarButtonStyle())
+        .help("Review annotations")
+        .accessibilityLabel("Review \(count) annotations")
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            AnnotationListView(store: store, onCopyFeedback: onCopyFeedback)
+                .frame(width: 360, height: 420)
+        }
+    }
 }
 
 // MARK: - Copy Button with Success Animation
@@ -423,6 +495,8 @@ private struct CopyButton: View {
         }
         .buttonStyle(ToolbarButtonStyle())
         .disabled(isDisabled)
+        .accessibilityIdentifier("copy-button")
+        .accessibilityLabel("Copy")
     }
 }
 

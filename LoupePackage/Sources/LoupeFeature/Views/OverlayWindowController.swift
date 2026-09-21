@@ -8,10 +8,10 @@ private let log = Logger(subsystem: "com.smughead.Loupe", category: "Overlay")
 
 // MARK: - Custom Window for Click Support
 
-/// Custom NSWindow subclass that can become key even when borderless.
-/// Required for transparent overlay windows to receive mouse click events.
-private class OverlayWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
+/// Nonactivating overlay panel: receives clicks without becoming key or
+/// activating Loupe, so the inspected app keeps keyboard focus.
+private class OverlayWindow: NSPanel {
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
@@ -26,22 +26,6 @@ class OverlayState {
     var hoveredBadgeIndex: Int?
     /// Annotation badges to render (observable so Canvas redraws when they change)
     var annotationBadges: [AnnotationBadge] = []
-
-    // MARK: - Region Selection State
-
-    // TODO: [Region selection — unfinished feature] These fields back a planned
-    // Shift+Drag marquee multi-select (see SelectionRegion). They are currently
-    // never read or written — no gesture handler or marquee rendering exists.
-    // Either finish the feature or remove this scaffold before shipping.
-
-    /// Whether the user is currently drawing a selection region (Shift+Drag)
-    var isDrawingRegion: Bool = false
-    /// The starting point of the region selection (in local coordinates)
-    var regionStartPoint: CGPoint?
-    /// The current selection region rectangle (in local coordinates)
-    var currentRegionRect: CGRect?
-    /// Elements currently within the selection region
-    var selectedElements: [AXElementInfo] = []
 }
 
 /// Controller for the transparent overlay window that draws element highlights
@@ -54,6 +38,10 @@ public final class OverlayWindowController: NSWindowController {
     private var displayLink: CADisplayLink?
     private let overlayState = OverlayState()
 
+    /// Last AX element hovered while the pointer was over the target window.
+    /// Survives toolbar exclusion so Copy can use it; cleared when the pointer leaves the window.
+    public private(set) var lastHoveredOnTarget: AXElementInfo?
+
     /// Tracks whether the target window frame was resolvable on the last tick,
     /// so we only log availability transitions instead of spamming every frame.
     private var lastWindowFrameAvailable: Bool?
@@ -61,16 +49,31 @@ public final class OverlayWindowController: NSWindowController {
     /// Local event monitor for capturing mouse clicks at the application level
     private var clickMonitor: Any?
 
+    /// Escape to collapse when Loupe is key (popover and Settings keep their own Escape).
+    private var escapeLocalMonitor: Any?
+
+    /// Last mouse location polled from the display link (hover without key).
+    private var lastHoverScreenLocation: NSPoint?
+
+    /// Caps AX hit-tests at ~12 Hz while the pointer is moving.
+    private var axThrottle = HoverAXThrottle()
+
     /// Whether inspection mode is active (controlled externally via toggle)
     public var isInspectionActive = false {
         didSet {
             guard isInspectionActive != oldValue else { return }
-            window?.ignoresMouseEvents = !isInspectionActive
+            applyOverlayMousePolicy()
 
             if isInspectionActive {
                 installClickMonitor()
+                installEscapeMonitor()
             } else {
                 removeClickMonitor()
+                removeEscapeMonitor()
+                lastHoverScreenLocation = nil
+                lastHoveredOnTarget = nil
+                lastCursorInExclusionZone = nil
+                axThrottle.reset()
                 // Clear highlight and hide label when deactivating
                 overlayState.highlightFrame = nil
                 elementLabelController.hide()
@@ -96,13 +99,7 @@ public final class OverlayWindowController: NSWindowController {
     private var isPopoverActive = false {
         didSet {
             guard isPopoverActive != oldValue else { return }
-            // When popover is active, let mouse events pass through the overlay
-            // to reach the PopoverPanel. Otherwise, respect isInspectionActive.
-            if isPopoverActive {
-                window?.ignoresMouseEvents = true
-            } else {
-                window?.ignoresMouseEvents = !isInspectionActive
-            }
+            applyOverlayMousePolicy()
         }
     }
 
@@ -110,12 +107,27 @@ public final class OverlayWindowController: NSWindowController {
     /// This allows the coordinator to handle the collapse and cleanup properly
     public var onRequestCollapse: (() -> Void)?
 
+    /// Copy a single-element payload without adding to the store (TODO-004).
+    public var onCopyThis: ((AXElementInfo, String) -> Void)?
+
     /// Windows whose frames should be excluded from mouse event processing.
     /// Mouse moves and clicks within these windows will be passed through.
     private var exclusionWindows: [NSWindow] = []
 
+    /// Last sampled exclusion membership, so the display link does not write window state every frame.
+    private var lastCursorInExclusionZone: Bool?
+
+    /// Coalesce `orderFront` / `ignoresMouseEvents` onto the next run-loop turn (not CA commit).
+    private var windowMutationQueued = false
+    private var pendingChromeRestack = false
+    /// False after hide/close so a deferred restack cannot `orderFront` over another app.
+    private var wantsOverlayOnScreen = false
+
     /// Guards against double-processing when click handling is deferred
     private var isPendingPopoverClick = false
+
+    /// When false, popover dismiss must not activate the target (user switched apps).
+    private var restoreTargetOnPopoverDismiss = true
 
     /// Container view that wraps NSHostingView (unflipped, for correct popover positioning)
     private var containerView: NSView?
@@ -126,10 +138,10 @@ public final class OverlayWindowController: NSWindowController {
         self.annotationStore = annotationStore
         self.settings = settings
 
-        // Create a transparent, borderless window (using custom subclass for click support)
+        // Transparent nonactivating panel: clicks hit the overlay without stealing key.
         let window = OverlayWindow(
             contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
-            styleMask: .borderless,
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -138,9 +150,11 @@ public final class OverlayWindowController: NSWindowController {
         window.backgroundColor = .clear
         window.level = .floating
         window.ignoresMouseEvents = true  // Start in pass-through mode
-        window.acceptsMouseMovedEvents = true  // Required to receive mouseMoved events
+        window.acceptsMouseMovedEvents = true
         window.hasShadow = false
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.isFloatingPanel = true
+        window.hidesOnDeactivate = false
 
         super.init(window: window)
 
@@ -172,6 +186,53 @@ public final class OverlayWindowController: NSWindowController {
             }
         }
         return false
+    }
+
+    /// Overlay must not steal clicks from the toolbar (or the annotation popover).
+    /// Writes are deferred off the CADisplayLink / CA commit.
+    private func applyOverlayMousePolicy(at screenLocation: NSPoint = NSEvent.mouseLocation) {
+        let shouldIgnore = isPopoverActive || !isInspectionActive || isLocationInExclusionZone(screenLocation)
+        guard window?.ignoresMouseEvents != shouldIgnore else { return }
+        enqueueWindowMutation()
+    }
+
+    /// `orderFront` on the overlay can restack it over floating chrome. Keep exclusion windows above.
+    private func orderOverlayThenChrome() {
+        wantsOverlayOnScreen = true
+        pendingChromeRestack = true
+        enqueueWindowMutation()
+    }
+
+    /// Hide without becoming key. Cancels a queued restack so Cmd-Tab away cannot flash the overlay back.
+    private func hideOverlayWindow() {
+        wantsOverlayOnScreen = false
+        pendingChromeRestack = false
+        window?.orderOut(nil)
+    }
+
+    private func enqueueWindowMutation() {
+        guard !windowMutationQueued else { return }
+        windowMutationQueued = true
+        DispatchQueue.main.async { [weak self] in
+            self?.performWindowMutations()
+        }
+    }
+
+    private func performWindowMutations() {
+        windowMutationQueued = false
+        guard wantsOverlayOnScreen else { return }
+        if pendingChromeRestack {
+            pendingChromeRestack = false
+            window?.orderFront(nil)
+            for chrome in exclusionWindows where chrome.isVisible {
+                chrome.orderFront(nil)
+            }
+        }
+        let shouldIgnore = isPopoverActive || !isInspectionActive
+            || isLocationInExclusionZone(NSEvent.mouseLocation)
+        if window?.ignoresMouseEvents != shouldIgnore {
+            window?.ignoresMouseEvents = shouldIgnore
+        }
     }
 
     /// Check if the target app's window is the frontmost window at the given screen position.
@@ -302,6 +363,30 @@ public final class OverlayWindowController: NSWindowController {
     /// CADisplayLink callback — invoked on the main thread each frame.
     @objc private func displayLinkFired() {
         updateWindowFrame()
+        let overChrome = isLocationInExclusionZone(NSEvent.mouseLocation)
+        if lastCursorInExclusionZone != overChrome {
+            lastCursorInExclusionZone = overChrome
+            applyOverlayMousePolicy()
+        }
+        pollHoverIfNeeded()
+    }
+
+    /// Hover while the target is key: `mouseMoved` often only reaches the key window.
+    private func pollHoverIfNeeded() {
+        guard isInspectionActive, !isPopoverActive else { return }
+        let location = NSEvent.mouseLocation
+        if let last = lastHoverScreenLocation,
+           abs(last.x - location.x) < 0.5,
+           abs(last.y - location.y) < 0.5 {
+            return
+        }
+        lastHoverScreenLocation = location
+        handleMouseMoved(location)
+    }
+
+    /// Order the overlay on screen without making it key.
+    public func showOverlay() {
+        orderOverlayThenChrome()
     }
 
     private func setupWorkspaceObservers() {
@@ -323,9 +408,9 @@ public final class OverlayWindowController: NSWindowController {
             }
 
             if app.processIdentifier == targetPid {
-                // Target app became active - show overlay
+                // Target app became active - show overlay under toolbar chrome
                 Task { @MainActor in
-                    self?.window?.orderFront(nil)
+                    self?.orderOverlayThenChrome()
                     self?.updateWindowFrame()
                 }
             } else if app.processIdentifier == loupePid {
@@ -341,8 +426,9 @@ public final class OverlayWindowController: NSWindowController {
                 Task { @MainActor in
                     self?.overlayState.highlightFrame = nil
                     self?.elementLabelController.hide()
+                    self?.restoreTargetOnPopoverDismiss = false
                     self?.popoverController.dismiss(animated: false)
-                    self?.window?.orderOut(nil)
+                    self?.hideOverlayWindow()
                 }
             }
         }
@@ -375,10 +461,16 @@ public final class OverlayWindowController: NSWindowController {
             height: targetFrame.height
         )
 
-        window?.setFrame(appKitFrame, display: true)
-
-        // Update annotation badge positions for rendering
-        updateAnnotationBadges()
+        let current = window?.frame ?? .zero
+        let frameChanged =
+            abs(current.origin.x - appKitFrame.origin.x) >= 0.5
+            || abs(current.origin.y - appKitFrame.origin.y) >= 0.5
+            || abs(current.width - appKitFrame.width) >= 0.5
+            || abs(current.height - appKitFrame.height) >= 0.5
+        if frameChanged {
+            window?.setFrame(appKitFrame, display: true)
+            updateAnnotationBadges()
+        }
     }
 
     /// Convert an AX frame (top-left origin) to AppKit screen coordinates (bottom-left origin)
@@ -437,6 +529,7 @@ public final class OverlayWindowController: NSWindowController {
     /// Force a refresh of annotation badge positions (call after window is fully shown)
     public func refreshAnnotationBadges() {
         updateWindowFrame()
+        updateAnnotationBadges()
     }
 
     /// Update cached annotation badge positions in local coordinates
@@ -492,19 +585,14 @@ public final class OverlayWindowController: NSWindowController {
                     guard !self.isPendingPopoverClick else { return event }
                     self.isPendingPopoverClick = true
 
-                    // IMPORTANT: Do NOT consume the click (return nil). On macOS 14+,
-                    // NSApp.activate() only succeeds when macOS registers recent user
-                    // interaction with the app's windows. If we consume the click, it
-                    // never reaches the window and activation is silently declined.
-                    // Instead, let the click through and defer handling to the next
-                    // run loop cycle, by which time the app should be active.
-                    NSApp.activate()
-
+                    // Do not activate Loupe — the overlay is a nonactivating panel so
+                    // the target keeps key. Let the click reach the overlay (do not
+                    // consume it) so presenting the popover still counts as interaction.
                     DispatchQueue.main.async {
                         self.isPendingPopoverClick = false
                         self.handleMouseClicked(event: event)
                     }
-                    return event  // Let click reach the window for activation
+                    return event  // Let click reach the overlay window
                 }
             }
             return event  // Pass through clicks outside our window or when another window is in front
@@ -519,11 +607,44 @@ public final class OverlayWindowController: NSWindowController {
         }
     }
 
+    private func installEscapeMonitor() {
+        removeEscapeMonitor()
+        escapeLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.shouldHandleInspectionEscape else { return event }
+            if event.keyCode == 53 {
+                self.onRequestCollapse?()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private var shouldHandleInspectionEscape: Bool {
+        guard isInspectionActive, !isPopoverActive else { return false }
+        if settings.isRecordingExpandHotkey { return false }
+        // Notes / Settings / toolbar popovers become key; let them handle Escape.
+        if let key = NSApp.keyWindow, key !== window {
+            return false
+        }
+        return true
+    }
+
+    private func removeEscapeMonitor() {
+        if let monitor = escapeLocalMonitor {
+            NSEvent.removeMonitor(monitor)
+            escapeLocalMonitor = nil
+        }
+    }
+
     /// Clear all hover state (highlight, badge hover, and the element label).
-    private func clearHover() {
+    /// - Parameter keepLastHoveredOnTarget: Pass true for toolbar exclusion so Copy can still use the last hover.
+    private func clearHover(keepLastHoveredOnTarget: Bool = false) {
         overlayState.highlightFrame = nil
         overlayState.hoveredBadgeIndex = nil
         elementLabelController.hide()
+        if !keepLastHoveredOnTarget {
+            lastHoveredOnTarget = nil
+        }
     }
 
     private func handleMouseMoved(_ screenLocation: NSPoint) {
@@ -532,9 +653,11 @@ public final class OverlayWindowController: NSWindowController {
 
         // Block hover highlighting when mouse is over an exclusion zone (e.g., toolbar)
         if isLocationInExclusionZone(screenLocation) {
-            clearHover()
+            applyOverlayMousePolicy(at: screenLocation)
+            clearHover(keepLastHoveredOnTarget: true)
             return
         }
+        applyOverlayMousePolicy(at: screenLocation)
 
         // screenLocation is already in screen coordinates (bottom-left origin)
         // from NSEvent.mouseLocation - no window conversion needed
@@ -590,14 +713,18 @@ public final class OverlayWindowController: NSWindowController {
             y: primaryHeight - screenLocation.y
         )
 
-        // Query the accessibility element at this position. This must run on
-        // every move: nested elements share overlapping frames (a container's
-        // frame contains its children), so the resolved element can change even
-        // while the cursor stays within the previous element's bounds.
+        // Nested elements share overlapping frames, so the resolved element can
+        // change while the cursor stays in the previous bounds. Query on move,
+        // but not every display-link tick (~12 Hz). A skipped tick keeps the
+        // current highlight so hover still feels live.
+        guard axThrottle.shouldQuery(now: CACurrentMediaTime(), overToolbar: false) else {
+            return
+        }
         inspector.updateElementAtPosition(axPoint)
 
         // Update highlight frame using shared coordinate conversion
         if let element = inspector.currentElement {
+            lastHoveredOnTarget = element
             let localFrame = convertAXFrameToLocal(element.frame)
             // Only reassign when the frame actually changes, to avoid redundant
             // Canvas redraws while hovering within a single element.
@@ -610,6 +737,7 @@ public final class OverlayWindowController: NSWindowController {
                 elementLabelController.show(for: element, highlightFrame: screenFrame, namingStyle: settings.namingStyle)
             }
         } else {
+            lastHoveredOnTarget = nil
             overlayState.highlightFrame = nil
             elementLabelController.hide()
         }
@@ -693,30 +821,39 @@ public final class OverlayWindowController: NSWindowController {
                 guard let self = self else { return }
                 _ = self.annotationStore.addAnnotation(
                     text: text,
-                    for: element,
+                    for: self.inspector.withAllAttributes(element),
                     windowTitle: self.inspector.getTargetWindowTitle(),
                     appName: self.targetApp.name,
                     bundleIdentifier: self.targetApp.bundleIdentifier
                 )
                 self.updateAnnotationBadges()
             },
+            onCopyThis: { [weak self] text in
+                self?.onCopyThis?(element, text)
+            },
             onDismiss: { [weak self] in
                 guard let self = self else { return }
-                // Exit modal state when popover closes
                 self.isPopoverActive = false
-
-                // Don't activate target app here - Loupe should retain focus
-                // for the entire inspection session. Focus is only released
-                // when the user collapses the toolbar (exits inspection mode).
+                let shouldRestore = self.restoreTargetOnPopoverDismiss
+                self.restoreTargetOnPopoverDismiss = true
+                if shouldRestore {
+                    self.restoreTargetAppKey()
+                }
             }
         )
+    }
+
+    private func restoreTargetAppKey() {
+        NSRunningApplication(processIdentifier: targetApp.id)?.activate(options: [])
     }
 
     // MARK: - Lifecycle
 
     public override func close() {
-        // Remove click monitor before closing
+        wantsOverlayOnScreen = false
+        pendingChromeRestack = false
         removeClickMonitor()
+        removeEscapeMonitor()
 
         displayLink?.invalidate()
         displayLink = nil

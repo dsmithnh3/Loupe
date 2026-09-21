@@ -23,12 +23,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Check accessibility permission and show appropriate UI
         coordinator.inspector.checkAccessibilityPermission()
 
-        if !coordinator.inspector.isAccessibilityEnabled {
-            // Show permission panel on first launch or if permission revoked
-            coordinator.showOnboarding()
-        } else {
-            // Permission granted - start normal flow
+        if LoupeLaunchEnvironment.isUITest || coordinator.inspector.isAccessibilityEnabled {
             coordinator.startApp()
+        } else {
+            coordinator.showOnboarding()
         }
     }
 
@@ -53,23 +51,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showLoupe() {
-        coordinator.floatingToolbar.show()
+        coordinator.handleAppBecameActive()
         NSApplication.shared.activate()
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // Terminate when the toolbar is closed
-        return true
+        // Menu bar item keeps the app alive after the onboarding or toolbar
+        // window is closed.
+        return false
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        // Cleanup if needed
         coordinator.cleanup()
     }
 
     public func applicationDidBecomeActive(_ notification: Notification) {
-        // Ensure toolbar is visible when app becomes active
-        coordinator.ensureToolbarVisible()
+        coordinator.handleAppBecameActive()
     }
 }
 

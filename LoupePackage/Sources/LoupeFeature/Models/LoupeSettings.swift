@@ -1,27 +1,36 @@
 import Foundation
+import AppKit
 
-// MARK: - Output Format
+// MARK: - Copy Flavor
 
-/// Defines the level of detail in generated feedback output
-public enum OutputFormat: String, CaseIterable, Identifiable {
-    case detailed = "detailed"
-    case forensic = "forensic"
+/// Clipboard text shape. Markdown flavors stay Detailed-sized; JSON replaces markdown.
+public enum CopyFlavor: String, CaseIterable, Identifiable {
+    case agentMarkdown = "agentMarkdown"
+    case swiftUIFixPrompt = "swiftUIFixPrompt"
+    case xcuiTest = "xcuiTest"
+    case json = "json"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .detailed: return "Detailed"
-        case .forensic: return "Forensic"
+        case .agentMarkdown: return "Agent markdown"
+        case .swiftUIFixPrompt: return "SwiftUI fix prompt"
+        case .xcuiTest: return "XCUITest / AX locators"
+        case .json: return "JSON"
         }
     }
 
     public var description: String {
         switch self {
-        case .detailed:
-            return "Location, search patterns, siblings, disambiguation"
-        case .forensic:
-            return "Detailed + all AX attributes and frame coordinates"
+        case .agentMarkdown:
+            return "Environment, location, search patterns, siblings"
+        case .swiftUIFixPrompt:
+            return "Short fix instructions wrapping agent markdown"
+        case .xcuiTest:
+            return "Detailed notes with XCUITest and AX locators"
+        case .json:
+            return "Pretty-printed sidecar JSON only"
         }
     }
 }
@@ -62,41 +71,116 @@ public final class LoupeSettings {
 
     private enum Keys {
         static let outputFormat = "loupe.outputFormat"
+        static let copyFlavor = "loupe.copyFlavor"
+        static let includeForensicSidecar = "loupe.includeForensicSidecar"
         static let namingStyle = "loupe.namingStyle"
+        static let includeScreenshot = "loupe.includeScreenshot"
+        static let dimNonAnnotatedRegions = "loupe.dimNonAnnotatedRegions"
+        static let expandHotkeyKeyCode = "loupe.expandHotkeyKeyCode"
+        static let expandHotkeyModifiers = "loupe.expandHotkeyModifiers"
     }
+
+    private let defaults: UserDefaults
 
     // MARK: - Properties
 
-    /// The level of detail for generated feedback output
-    public var outputFormat: OutputFormat {
+    /// Clipboard payload flavor. Default is agent markdown.
+    public var copyFlavor: CopyFlavor {
         didSet {
-            UserDefaults.standard.set(outputFormat.rawValue, forKey: Keys.outputFormat)
+            defaults.set(copyFlavor.rawValue, forKey: Keys.copyFlavor)
+        }
+    }
+
+    /// When true, non-JSON flavors append a fenced forensic JSON sidecar.
+    public var includeForensicSidecar: Bool {
+        didSet {
+            defaults.set(includeForensicSidecar, forKey: Keys.includeForensicSidecar)
         }
     }
 
     /// How element names are displayed (humanized vs technical)
     public var namingStyle: NamingStyle {
         didSet {
-            UserDefaults.standard.set(namingStyle.rawValue, forKey: Keys.namingStyle)
+            defaults.set(namingStyle.rawValue, forKey: Keys.namingStyle)
         }
     }
 
+    /// When true, Copy attaches an annotated window PNG alongside markdown.
+    public var includeScreenshot: Bool {
+        didSet {
+            defaults.set(includeScreenshot, forKey: Keys.includeScreenshot)
+        }
+    }
+
+    /// When true, the Copy PNG dims everything except annotated element frames.
+    public var dimNonAnnotatedRegions: Bool {
+        didSet {
+            defaults.set(dimNonAnnotatedRegions, forKey: Keys.dimNonAnnotatedRegions)
+        }
+    }
+
+    /// Global shortcut that shows and expands the toolbar.
+    public var expandHotkey: KeyboardShortcut {
+        didSet {
+            defaults.set(Int(expandHotkey.keyCode), forKey: Keys.expandHotkeyKeyCode)
+            defaults.set(Int(bitPattern: expandHotkey.modifierRawValue), forKey: Keys.expandHotkeyModifiers)
+        }
+    }
+
+    /// True while Settings is capturing a new shortcut. The monitor must not expand.
+    public var isRecordingExpandHotkey = false
+
     // MARK: - Initialization
 
-    public init() {
-        // Load persisted values or use defaults
-        if let formatString = UserDefaults.standard.string(forKey: Keys.outputFormat),
-           let format = OutputFormat(rawValue: formatString) {
-            self.outputFormat = format
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+
+        if let flavorString = defaults.string(forKey: Keys.copyFlavor),
+           let flavor = CopyFlavor(rawValue: flavorString) {
+            self.copyFlavor = flavor
+            if defaults.object(forKey: Keys.includeForensicSidecar) != nil {
+                self.includeForensicSidecar = defaults.bool(forKey: Keys.includeForensicSidecar)
+            } else {
+                self.includeForensicSidecar = false
+            }
+        } else if defaults.string(forKey: Keys.outputFormat) == "forensic" {
+            self.copyFlavor = .agentMarkdown
+            self.includeForensicSidecar = true
+            defaults.set(CopyFlavor.agentMarkdown.rawValue, forKey: Keys.copyFlavor)
+            defaults.set(true, forKey: Keys.includeForensicSidecar)
         } else {
-            self.outputFormat = .detailed
+            self.copyFlavor = .agentMarkdown
+            self.includeForensicSidecar = false
         }
 
-        if let styleString = UserDefaults.standard.string(forKey: Keys.namingStyle),
+        if let styleString = defaults.string(forKey: Keys.namingStyle),
            let style = NamingStyle(rawValue: styleString) {
             self.namingStyle = style
         } else {
             self.namingStyle = .humanized
+        }
+
+        if defaults.object(forKey: Keys.includeScreenshot) != nil {
+            self.includeScreenshot = defaults.bool(forKey: Keys.includeScreenshot)
+        } else {
+            self.includeScreenshot = true
+        }
+
+        if defaults.object(forKey: Keys.dimNonAnnotatedRegions) != nil {
+            self.dimNonAnnotatedRegions = defaults.bool(forKey: Keys.dimNonAnnotatedRegions)
+        } else {
+            self.dimNonAnnotatedRegions = true
+        }
+
+        if defaults.object(forKey: Keys.expandHotkeyKeyCode) != nil {
+            let code = UInt16(defaults.integer(forKey: Keys.expandHotkeyKeyCode))
+            let raw = UInt(bitPattern: defaults.integer(forKey: Keys.expandHotkeyModifiers))
+            self.expandHotkey = KeyboardShortcut(
+                keyCode: code,
+                modifiers: NSEvent.ModifierFlags(rawValue: raw)
+            )
+        } else {
+            self.expandHotkey = .defaultExpand
         }
     }
 
@@ -104,7 +188,11 @@ public final class LoupeSettings {
 
     /// Reset all settings to defaults
     public func resetToDefaults() {
-        outputFormat = .detailed
+        copyFlavor = .agentMarkdown
+        includeForensicSidecar = false
         namingStyle = .humanized
+        includeScreenshot = true
+        dimNonAnnotatedRegions = true
+        expandHotkey = .defaultExpand
     }
 }

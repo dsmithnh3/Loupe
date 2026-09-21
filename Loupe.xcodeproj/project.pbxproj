@@ -36,6 +36,13 @@
 			);
 			target = 8BC2655B2DEDD3F400F279A4 /* Loupe */;
 		};
+		F702276630336FBC00366030 /* Exceptions for "Loupe" folder in "Loupe" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 8BC2655B2DEDD3F400F279A4 /* Loupe */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -49,6 +56,9 @@
 		};
 		8BC2655E2DEDD3F400F279A4 /* Loupe */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				F702276630336FBC00366030 /* Exceptions for "Loupe" folder in "Loupe" target */,
+			);
 			path = Loupe;
 			sourceTree = "<group>";
 		};
@@ -330,7 +340,8 @@
 				ENABLE_RESOURCE_ACCESS_CONTACTS = YES;
 				ENABLE_RESOURCE_ACCESS_LOCATION = YES;
 				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "$(PRODUCT_DISPLAY_NAME)";
+				INFOPLIST_FILE = Loupe/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Loupe;
 				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
 				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
@@ -356,7 +367,8 @@
 				ENABLE_RESOURCE_ACCESS_CONTACTS = YES;
 				ENABLE_RESOURCE_ACCESS_LOCATION = YES;
 				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "$(PRODUCT_DISPLAY_NAME)";
+				INFOPLIST_FILE = Loupe/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Loupe;
 				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
 				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
 				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;

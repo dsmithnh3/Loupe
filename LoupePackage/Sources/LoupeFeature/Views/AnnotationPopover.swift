@@ -10,6 +10,7 @@ struct AnnotationPopover: View {
     let namingStyle: NamingStyle
     let onSave: (String) -> Void
     let onCancel: () -> Void
+    let onCopyThis: (String) -> Void
 
     @State private var annotationText = ""
     @State private var isDetailsExpanded = false
@@ -32,6 +33,8 @@ struct AnnotationPopover: View {
 
             Divider()
 
+            chipRow
+
             // Feedback text input with explicit focus styling
             TextField("What should change?", text: $annotationText, axis: .vertical)
                 .textFieldStyle(.plain)
@@ -49,6 +52,9 @@ struct AnnotationPopover: View {
 
             // Action buttons
             HStack {
+                Button("Copy this") {
+                    onCopyThis(annotationText)
+                }
                 Spacer()
                 Button("Cancel") {
                     onCancel()
@@ -74,6 +80,27 @@ struct AnnotationPopover: View {
                 }
             }
         }
+    }
+
+    private var chipRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(Array(AnnotationNoteChips.labels.prefix(3)), id: \.self, content: chipButton)
+            }
+            HStack(spacing: 6) {
+                ForEach(Array(AnnotationNoteChips.labels.dropFirst(3)), id: \.self, content: chipButton)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func chipButton(_ label: String) -> some View {
+        Button(label) {
+            annotationText = AnnotationNoteChips.applying(chip: label, to: annotationText)
+            isTextFieldFocused = true
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
     }
 
     private var elementDetailsView: some View {
@@ -105,6 +132,25 @@ struct AnnotationPopover: View {
             Text(value)
                 .textSelection(.enabled)
         }
+    }
+}
+
+/// Preset note chips for the annotation popover. Fill an empty field or append with `"; "`.
+enum AnnotationNoteChips {
+    static let labels = [
+        "too small",
+        "wrong contrast",
+        "hit target",
+        "spacing",
+        "missing identifier",
+    ]
+
+    static func applying(chip: String, to existing: String) -> String {
+        let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return chip
+        }
+        return trimmed + "; " + chip
     }
 }
 
@@ -162,6 +208,7 @@ final class AnnotationPopoverController {
         element: AXElementInfo,
         namingStyle: NamingStyle = .humanized,
         onSave: @escaping (String) -> Void,
+        onCopyThis: @escaping (String) -> Void,
         onDismiss: (() -> Void)? = nil
     ) {
         // Dismiss any existing panel immediately (no animation when replacing)
@@ -183,7 +230,8 @@ final class AnnotationPopoverController {
             },
             onCancel: { [weak self] in
                 self?.dismiss()
-            }
+            },
+            onCopyThis: onCopyThis
         )
 
         // Create hosting controller to get content size

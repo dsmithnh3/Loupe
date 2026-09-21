@@ -21,6 +21,12 @@ public final class OnboardingWindowController {
     public func show(onComplete: @escaping () -> Void) {
         self.onComplete = onComplete
 
+        if let window {
+            presentWindow(window)
+            startPermissionPolling()
+            return
+        }
+
         let contentView = OnboardingView(
             state: state,
             onGrantAccess: { [weak self] in
@@ -52,14 +58,20 @@ public final class OnboardingWindowController {
         window.titleVisibility = .hidden
         window.level = .normal
         window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.contentView = NSHostingView(rootView: contentView)
         window.center()
 
         self.window = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
-
+        presentWindow(window)
         startPermissionPolling()
+    }
+
+    private func presentWindow(_ window: NSWindow) {
+        window.alphaValue = 1
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        NSApp.activate()
     }
 
     /// Dismiss the onboarding window immediately (e.g., on app termination).
@@ -105,6 +117,7 @@ public final class OnboardingWindowController {
     // MARK: - Polling
 
     private func startPermissionPolling() {
+        stopPermissionPolling()
         permissionCheckTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.checkPermission()
